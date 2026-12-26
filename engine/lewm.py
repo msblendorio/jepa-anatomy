@@ -45,14 +45,14 @@ def heads(x, n):
 
 
 class LeWM:
-    def __init__(self, weights):
+    def __init__(self, weights, pred_heads=16):
         self.w = {k: v for k, v in weights.items() if v.dtype == np.float32}
         self.n_params = sum(v.size for k, v in self.w.items() if "running_" not in k)
         self.dim = self.w["encoder.embeddings.cls_token"].shape[-1]
         self.patch = self.w["encoder.embeddings.patch_embeddings.projection.weight"].shape[-1]
         self.enc_layers = 1 + max(int(k.split(".")[3]) for k in self.w if k.startswith("encoder.encoder.layer."))
         self.pred_layers = 1 + max(int(k.split(".")[3]) for k in self.w if k.startswith("predictor.transformer.layers."))
-        self.enc_heads, self.pred_heads = 3, 16  # not written in the tensors: from the published config.json
+        self.enc_heads, self.pred_heads = 3, pred_heads  # not written in the tensors: from the published config.json
         self.history = self.w["predictor.pos_embedding"].shape[1]
         self.action_size = self.w["action_encoder.patch_embed.weight"].shape[1]
 
@@ -125,11 +125,11 @@ class LeWM:
         x = norm(x, 1e-5, w["predictor.transformer.norm.weight"], w["predictor.transformer.norm.bias"])
         return self.mlp_bn("pred_proj", x)
 
-    def rollout(self, z, actions):
+    def rollout(self, z, actions, history=None):
         """Imagines the future: z (B,1,192) and actions (B,T,10) -> (B,T+1,192), feeding on its own predictions."""
         if len(z) > 50:  # many plans together: split among the cores
-            return np.concatenate(list(POOL.map(lambda i: self.rollout(z[i:i + 50], actions[i:i + 50]), range(0, len(z), 50))))
-        c, H = self.embed_action(actions), self.history
+            return np.concatenate(list(POOL.map(lambda i: self.rollout(z[i:i + 50], actions[i:i + 50], history), range(0, len(z), 50))))
+        c, H = self.embed_action(actions), history or self.history
         for t in range(actions.shape[1]):
             start = max(0, t + 1 - H)
             z = np.concatenate([z, self.predict(z[:, start:t + 1], c[:, start:t + 1])[:, -1:]], 1)
@@ -156,13 +156,15 @@ def sigreg(z, projections=1024, seed=0):
     return float(epps_pulley(z @ (A / np.linalg.norm(A, axis=0))).mean())
 
 
-def cem(cost, horizon, size, rng, samples=300, elites=30, rounds=30):
+def cem(cost, horizon, size, rng, samples=300, elites=30, rounds=30, prior=(0, 1), bounds=None):
     """Cross-entropy method: try many random plans, keep the best ones, draw new ones around them.
-    Yields after each round (plans sorted by cost, costs, mean plan)."""
-    mean, std = np.zeros((horizon, size), np.float32), np.ones((horizon, size), np.float32)
+    Yields after each round (plans sorted by cost, costs, mean plan). prior: mean and spread of the first plans."""
+    mean, std = (np.full((horizon, size), v, np.float32) for v in prior)
     for _ in range(rounds):
         plans = mean + std * rng.standard_normal((samples, horizon, size), dtype=np.float32)
         plans[0] = mean  # the current best guess always competes
+        if bounds:
+            plans = plans.clip(*bounds)
         c = cost(plans)
         order = np.argsort(c)
         best = plans[order[:elites]]

@@ -1,8 +1,9 @@
-"""The two worlds LeWorldModel was trained on: physics and drawing.
+"""The worlds the models were trained on: physics and drawing.
 
-Reproduces the environments of github.com/galilai-group/stable-worldmodel (MIT) with their default
-settings: the model only understands pictures drawn exactly like the ones it learned from.
-A state is a list of numbers; positions are in the units of each world (512 for Push-T, 224 for TwoRoom).
+Reproduces the environments of github.com/galilai-group/stable-worldmodel and, for FourRoom, of
+github.com/kevinghst/H-JEPA (both MIT) with the settings used in training: the model only understands
+pictures drawn like the ones it learned from.
+A state is a list of numbers; positions are in the units of each world (512 for Push-T, 224 for the rooms).
 """
 import math, os
 import numpy as np
@@ -15,22 +16,72 @@ from pymunk.space_debug_draw_options import SpaceDebugColor  # noqa: E402
 BLOCK = 5  # moves per prediction: the model sees one frame every five
 
 
-class TwoRoom:
-    """state = agent x, y. A move is a direction: at most 5 units per axis."""
-    name, size, speed, radius = "tworooms", 224, 5.0, 7.0
-    # mean and spread of the training actions (fracapuano/lewm-tworoom-c25, normalization.json)
-    mean, std = np.array([.0030934, -.0529825], np.float32), np.array([.8675478, .8686388], np.float32)
-    start, goal = [70.0, 80.0], [145.0, 50.0]
-    door = 49
+class Rooms:
+    """Rooms seen from above, 224 x 224, with a wall in the middle and doors in it. The first two numbers of a
+    state are the agent's x, y; a move is a direction, at most `speed` units per axis.
+    What can change to build a new space: doors (None = closed), blocks (rectangles x0, y0, x1, y1), middle, distractor."""
+    size, middle, blocks, distractor = 224, True, (), False
+    cross = False  # a second wall, horizontal: four rooms
 
     def __init__(self, state, agent=(255, 0, 0)):
         self.color = agent
         self.set(state)
 
+    @classmethod
+    def built(cls, doors=None, blocks=(), middle=True, distractor=True):
+        """The same world with another floor plan."""
+        return type(cls.__name__, (cls,), {"doors": tuple(cls.doors if doors is None else doors), "blocks": tuple(map(tuple, blocks)),
+                                           "middle": middle, "distractor": cls.distractor and distractor})
+
+    @classmethod
+    def in_door(cls, axis, at):
+        """Is a point at this height (axis 0, vertical wall) or width (axis 1, horizontal wall) in front of an open door?"""
+        return sum(abs(at - d) <= cls.half + 1.75 for d in cls.doors[2 * axis:2 * axis + 2] if d is not None) > 0
+
+    @classmethod
+    def free(cls, x, y):
+        """Can the agent's center be here? Also on arrays."""
+        low, ok = 14 + cls.radius, True
+        for axis, (v, other) in enumerate(((x, y), (y, x))):
+            ok = ok & (v >= low) & (v <= 224 - low)
+            if cls.middle and (axis == 0 or cls.cross):
+                ok = ok & ((abs(v - 112) >= 5 + cls.radius) | cls.in_door(axis, other))
+        for x0, y0, x1, y1 in cls.blocks:
+            ok = ok & ~((x > x0 - cls.radius) & (x < x1 + cls.radius) & (y > y0 - cls.radius) & (y < y1 + cls.radius))
+        return ok
+
+    @classmethod
+    def places(cls):
+        """A grid of points, one every 4 units, and which ones are free."""
+        g = np.arange(20, 205, 4.0)
+        x, y = np.meshgrid(g, g)
+        return x, y, cls.free(x, y)
+
+    @classmethod
+    def nearest(cls, p):
+        p = np.clip(np.asarray(p, float), 14 + cls.radius, 210 - cls.radius)
+        if cls.free(np.float64(p[0]), np.float64(p[1])):
+            return p
+        x, y, ok = cls.places()
+        i = np.where(ok, (x - p[0]) ** 2 + (y - p[1]) ** 2, np.inf).argmin()
+        return np.array([x.flat[i], y.flat[i]])
+
+    @classmethod
+    def reachable(cls, a, b):
+        """Is there a way from a to b? Spreads over the grid of free points."""
+        _, _, ok = cls.places()
+        cell = lambda p: tuple(np.clip(np.rint((np.asarray(p[:2])[::-1] - 20) / 4).astype(int), 0, len(ok) - 1))
+        seen, end = np.zeros_like(ok), cell(b)
+        ok[cell(a)] = ok[end] = seen[cell(a)] = True
+        while True:
+            m = np.pad(seen, 1)
+            wider = ok & (m[1:-1, 1:-1] | m[:-2, 1:-1] | m[2:, 1:-1] | m[1:-1, :-2] | m[1:-1, 2:])
+            if wider[end] or (wider == seen).all():
+                return bool(wider[end])
+            seen = wider
+
     def set(self, state):
-        self.p = np.array([min(max(float(v), 21.0), 203.0) for v in state[:2]])
-        if 100 <= self.p[0] <= 124 and not self.in_door(self.p[1]):  # inside the wall
-            self.p[0] = 99.5 if self.p[0] < 112 else 124.5
+        self.p = self.nearest(state[:2])
 
     def state(self):
         return self.p.tolist()
@@ -38,17 +89,22 @@ class TwoRoom:
     def recolor(self, agent):
         self.color = agent
 
-    def in_door(self, y):
-        return self.door - 14 - 1.75 <= y <= self.door + 14 + 1.75
+    def move(self, p, a):
+        """One step with its collisions."""
+        q = np.clip(p + np.clip(a, -1, 1) * self.speed, 14 + self.radius, 210 - self.radius)
+        gap = 5 + self.radius  # half a wall plus the agent
+        for axis in range(2 if self.cross else 1):
+            if self.middle and not self.in_door(axis, q[1 - axis]):
+                if p[axis] < 112 and q[axis] > 112 - gap:
+                    q[axis] = 111.5 - gap
+                elif p[axis] >= 112 and q[axis] < 112 + gap:
+                    q[axis] = 112.5 + gap
+        if self.blocks and not self.free(*q):  # slide along the obstacle, or stop
+            q = next((c for c in (np.array([p[0], q[1]]), np.array([q[0], p[1]])) if self.free(*c)), p)
+        return q
 
     def step(self, a):
-        q = np.clip(self.p + np.clip(a, -1, 1) * self.speed, 21, 203)
-        if not self.in_door(q[1]):  # wall from 107 to 117, plus the radius
-            if self.p[0] < 112 and q[0] > 100:
-                q[0] = 99.5
-            elif self.p[0] >= 112 and q[0] < 124:
-                q[0] = 124.5
-        self.p = q
+        self.p = self.move(self.p, a)
 
     def towards(self, x, y):
         """The move that heads to a point."""
@@ -56,34 +112,104 @@ class TwoRoom:
         far = np.linalg.norm(d)
         return d / max(far, self.speed)
 
+    def dots(self):
+        return [(self.p, self.color)]
+
     def frame(self):
         g = np.arange(224)
-        img = np.full((224, 224, 3), 255, np.float32)
-        img[(g < self.door - 14) | (g > self.door + 14), 107:118] = 0
+        img = np.full((224, 224, 3), 255, np.uint8)
+        if self.middle:
+            near = lambda d: abs(g - d) <= self.half if d is not None else np.zeros(224, bool)
+            wall, up, flat = np.zeros((224, 224), bool), [near(d) for d in self.doors[:2]], [near(d) for d in self.doors[2:]]
+            wall[~np.any(up, 0), 107:118] = True
+            if self.cross:
+                wall[107:118, ~np.any(flat, 0)] = True
+            img[wall] = 0
+        for x0, y0, x1, y1 in self.blocks:
+            img[round(y0):round(y1), round(x0):round(x1)] = 0
         for a, b in ((10, 14), (210, 214)):
             img[a:b] = 0
             img[:, a:b] = 0
-        dot = np.exp(-((g - self.p[0]) ** 2 + (g[:, None] - self.p[1]) ** 2) / (2 * self.radius ** 2))
-        dot = (dot / dot.max())[..., None].astype(np.float32)
-        return (img * (1 - dot) + np.array(self.color, np.float32) * dot).astype(np.uint8)
+        for p, color in self.dots():
+            dot = np.exp(-((g - p[0]) ** 2 + (g[:, None] - p[1]) ** 2) / (2 * self.radius ** 2))
+            dot = (dot / dot.max())[..., None].astype(np.float32)
+            img = (img * (1 - dot) + np.array(color, np.float32) * dot).astype(np.uint8)
+        return img
 
     @staticmethod
     def reached(s, g):
-        return math.dist(s, g) < 16
+        return math.dist(s[:2], g[:2]) < 16
+
+    @classmethod
+    def place(cls, rng):
+        """A random free point. The doorways are small but matter: visited often."""
+        doors = [(i // 2, d) for i, d in enumerate(cls.doors) if d is not None] if cls.middle else []
+        for _ in range(10000):
+            if doors and rng.random() < .1:
+                axis, d = doors[rng.integers(len(doors))]
+                p = [rng.uniform(95, 129), rng.uniform(d - cls.half - 1, d + cls.half + 1)][::1 - 2 * axis]
+            else:
+                p = rng.uniform(14 + cls.radius, 210 - cls.radius, 2).tolist()
+            if cls.free(*p):
+                return p
+        raise ValueError("no free space")
 
     @classmethod
     def random(cls, rng):
-        if rng.random() < .1:  # the doorway is small but matters: visit it often
-            return [rng.uniform(95, 129), rng.uniform(cls.door - 15, cls.door + 15)]
-        while True:
-            x, y = rng.uniform(21, 203, 2)
-            if not 100 <= x <= 124:
-                return [x, y]
+        return cls.place(rng)
 
     # what the readout looks for in the 192 numbers: the readable quantities of a state
     labels = ["agent x", "agent y"]
-    targets = staticmethod(lambda s: [s[0] / 224, s[1] / 224])
-    untargets = staticmethod(lambda v: [v[0] * 224, v[1] * 224])
+    targets = staticmethod(lambda s: [v / 224 for v in s])
+    untargets = staticmethod(lambda v: [x * 224 for x in v])
+
+
+class TwoRoom(Rooms):
+    """state = agent x, y."""
+    name, speed, radius, half = "tworooms", 5.0, 7.0, 14
+    # mean and spread of the training actions (fracapuano/lewm-tworoom-c25, normalization.json)
+    mean, std = np.array([.0030934, -.0529825], np.float32), np.array([.8675478, .8686388], np.float32)
+    start, goal = [70.0, 80.0], [145.0, 50.0]
+    doors = (49,)
+
+
+class FourRoom(Rooms):
+    """state = agent x, y, distractor x, y. The blue dot goes straight and now and then jumps elsewhere: it cannot be controlled."""
+    name, speed, radius, half, cross, distractor = "fourroom", 2.5, 3.5, 16, True, True
+    # mean and spread of the training actions (jepa-world-models/h-jepa, normalizer.pt)
+    mean, std = np.array([.00242661, -.00191486], np.float32), np.array([.6647532, .6640789], np.float32)
+    start, goal = [70.0, 80.0, 60.0, 180.0], [140.0, 55.0, 60.0, 180.0]
+    doors = (56, 168, 56, 168)  # top, bottom, left, right; in training one was closed half of the time
+
+    def set(self, state):
+        super().set(state)
+        self.d = self.nearest(state[2:4])
+        self.rng = np.random.default_rng([int(v * 100) for v in (*self.p, *self.d)])  # same scene, same adventures
+        self.turn()
+
+    def turn(self):
+        angle = self.rng.uniform(0, 2 * math.pi)
+        self.heading = np.array([math.cos(angle), math.sin(angle)])
+
+    def state(self):
+        return [*self.p.tolist(), *self.d.tolist()]
+
+    def step(self, a):
+        super().step(a)
+        if self.distractor:
+            self.d = self.move(self.d, self.heading)
+            if self.rng.random() < 1 - math.exp(-1 / 35):
+                self.d = np.array(self.place(self.rng))
+                self.turn()
+
+    def dots(self):
+        return [(self.d, (0, 114, 178))] * self.distractor + super().dots()
+
+    @classmethod
+    def random(cls, rng):
+        return cls.place(rng) + cls.place(rng)
+
+    labels = ["agent x", "agent y", "distractor x", "distractor y"]
 
 
 class _Draw(pymunk.SpaceDebugDrawOptions):
@@ -225,7 +351,7 @@ class PushT:
     untargets = staticmethod(lambda v: [v[0] * 512, v[1] * 512, v[2] * 512, v[3] * 512, math.atan2(v[4], v[5]) % (2 * math.pi)])
 
 
-WORLDS = {w.name: w for w in (PushT, TwoRoom)}
+WORLDS = {w.name: w for w in (PushT, TwoRoom, FourRoom)}
 
 
 def normalize(world, moves):

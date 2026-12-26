@@ -10,20 +10,22 @@ import threading
 import time
 import webbrowser
 from contextvars import ContextVar
+from functools import cached_property
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import numpy as np
 
 from engine import weights
-from engine.lewm import LeWM, cem, distance, epps_pulley, sigreg
+from engine.hjepa import BUDGET, HJEPA, REPLAN, horizons, open_model, plan as plan_levels, schedule
+from engine.lewm import cem, distance, epps_pulley, sigreg
 from engine.readout import Readout
 from engine.worlds import BLOCK, WORLDS, denormalize, normalize, pygame
 
 PORT = int(os.environ.get("PORT", 8430))
 WEB = Path(__file__).parent / "web"
-MAX_MOVES = 8
-LAMBDA = 0.09  # weight of SIGReg in the published training configuration
+MAX_MOVES = 12
+LAMBDA = {"fourroom": 0.18}  # weight of SIGReg in the published training configurations; 0.09 in LeWM
 LANG = ContextVar("lang", default="it")
 
 
@@ -42,13 +44,11 @@ def rounded(a, d=4):
 
 
 class Lab:
-    """A world with its trained model."""
-    loaded, lock = {}, threading.Lock()
+    """A world with its trained model. A space built on the page is another Lab, with the same model."""
+    loaded, lock = {}, threading.RLock()
 
-    def __init__(self, name):
-        self.world = WORLDS[name]
-        self.model = LeWM(weights.read(weights.path(name)))
-        self.readout = Readout(self.world)
+    def __init__(self, world, model, readout):
+        self.world, self.model, self.readout, self.rooms = world, model, readout, {}
 
     @classmethod
     def of(cls, r):
@@ -59,8 +59,47 @@ class Lab:
             if name not in cls.loaded:
                 if not os.path.exists(weights.path(name)):
                     raise ValueError(tx("Modello non ancora scaricato", "Model not downloaded yet"))
-                cls.loaded[name] = cls(name)
-        return cls.loaded[name]
+                cls.loaded[name] = cls(WORLDS[name], open_model(weights.read(weights.path(name))), Readout.load(WORLDS[name]))
+            lab = cls.loaded[name]
+            plan = layout(lab.world, r.get("layout"))
+            if not plan:
+                return lab
+            key = json.dumps(plan, sort_keys=True)
+            if key not in lab.rooms:
+                if len(lab.rooms) >= 8:
+                    lab.rooms.pop(next(iter(lab.rooms)))
+                world = lab.world.built(**plan)
+                if world.places()[2].sum() < 200:
+                    raise ValueError(tx("Troppi ostacoli: lascia più spazio libero.", "Too many obstacles: leave more free space."))
+                lab.rooms[key] = cls(world, lab.model, Readout.learn(world, lab.model))
+            return lab.rooms[key]
+
+    @cached_property
+    def levels(self):
+        """For each level of H-JEPA: its readout and its average error."""
+        return [self.readout.above(self.model, n) for n in (1, 2, 3)]
+
+
+def layout(world, x):
+    """Checks the floor plan coming from the page. None = the original one."""
+    if x is None:
+        return None
+    if world.name == "pusht" or not isinstance(x, dict):
+        raise ValueError(tx("Questo spazio non si può modificare", "This space cannot be changed"))
+    doors, blocks = x.get("doors"), x.get("blocks", [])
+    if not isinstance(doors, list) or len(doors) != len(world.doors) or not isinstance(blocks, list) or len(blocks) > 8:
+        raise ValueError(tx("Dati non validi: ", "Invalid data: ") + "layout")
+    fixed = []
+    for i, d in enumerate(doors):
+        low, high = (16, 208) if not world.cross else (15, 106) if i % 2 == 0 else (118, 209)  # a door stays in its stretch of wall
+        fixed.append(None if d is None else round(min(max(numbers([d], 1, "doors")[0], low + world.half), high - world.half)))
+    rects = []
+    for b in blocks:
+        x0, y0, x1, y1 = (min(max(round(v), 14), 210) for v in numbers(b, 4, "blocks"))
+        if x1 - x0 >= 4 and y1 - y0 >= 4:
+            rects.append([x0, y0, x1, y1])
+    plan = {"doors": fixed, "blocks": rects, "middle": x.get("middle") is not False, "distractor": x.get("distractor") is not False}
+    return None if plan == {"doors": list(world.doors), "blocks": [], "middle": True, "distractor": True} else plan
 
 
 def numbers(x, n, what):
@@ -143,7 +182,7 @@ def action(r):
     states, frames, moves = simulate(lab, state, points)
     m, H = lab.model, lab.model.history
     z, a, past = m.encode(frames[:t + 1]), normalize(lab.world, moves), slice(max(0, t + 1 - H), t + 1)
-    force = 1.0 if lab.world.name == "tworooms" else .2
+    force = .2 if lab.world.name == "pusht" else 1.0
     angles = np.arange(16) * math.pi / 8
     tries = np.array([[0, 0]] + [[math.cos(x) * force, math.sin(x) * force] for x in angles], np.float32)
     real, seen = [], []
@@ -176,7 +215,7 @@ def latent(r):
     z = lab.model.encode(frames)
     a = normalize(lab.world, moves)
     dream = lab.model.rollout(z[None, :1], a[None])[0]
-    s = lab.readout.z[:len(lab.readout.states)]
+    s = lab.readout.z[:min(600, len(lab.readout.states))]
     center = s.mean(0)
     _, sv, axes = np.linalg.svd(s - center, full_matrices=False)
     on_map = lambda v: rounded((v - center) @ axes[:2].T, 3)
@@ -189,8 +228,8 @@ def latent(r):
     for k in np.linspace(0, 1, 21):
         collapse.append([float(k), None if error is None else error * (1 - k) ** 2, sigreg(batch * np.float32(1 - k))])
     ideal = np.random.default_rng(1).standard_normal(batch.shape).astype(np.float32)
-    return {"map": on_map(s), "states": rounded(lab.readout.states, 2), "path": on_map(z), "dream": on_map(dream),
-            "share": rounded(sv ** 2 / (sv ** 2).sum()), "collapse": collapse, "ideal": sigreg(ideal), "lambda": LAMBDA,
+    return {"map": on_map(s), "states": rounded(lab.readout.states[:len(s)], 2), "path": on_map(z), "dream": on_map(dream),
+            "share": rounded(sv ** 2 / (sv ** 2).sum()), "collapse": collapse, "ideal": sigreg(ideal), "lambda": LAMBDA.get(lab.world.name, .09),
             "projections": rounded((s @ ways).T, 3), "normality": rounded(epps_pulley(batch @ ways), 3),
             "n": len(s)}
 
@@ -231,7 +270,7 @@ def energy(r):
     lab, n = Lab.of(r), 16
     size = len(lab.world.start)
     state, goal = numbers(r.get("state"), size, "state"), numbers(r.get("goal"), size, "goal")
-    i = 2 if r.get("what") == "block" and lab.world.name == "pusht" else 0
+    i = 2 if r.get("what") == "block" and size > 2 else 0  # the block, or the distractor
     places, frames = [], []
     for y in range(n):
         for x in range(n):
@@ -287,17 +326,110 @@ def plan(r):
     yield {"end": True, "done": done, "moves": moves}
 
 
+def hierarchy(r):
+    """What each level of H-JEPA foresees along the moves, and what it remembers of a scene."""
+    lab = Lab.of(r)
+    m = lab.model
+    if not isinstance(m, HJEPA):
+        raise ValueError(tx("Questo modello ha un solo livello", "This model has a single level"))
+    states, frames, moves = simulate(lab, *scene(lab, r))
+    z, out = m.encode(frames), []
+    c = m.embed_action(normalize(lab.world, moves)[None])[0]
+    for n, u in enumerate(m.levels, 1):
+        if n > 1:  # half of the states, and each action sums up two of the level below
+            z, c = u.encode(z[::2]), u.embed_action(u.sum_up(c[:len(c) // 2 * 2].reshape(-1, 2, m.dim))) if len(c) > 1 else c[:0]
+            z = z[:len(c) + 1]
+        guess = np.array([u.predict(z[None, t:t + 1], c[None, t:t + 1])[0, 0] for t in range(len(c))]).reshape(-1, m.dim)
+        read, error = lab.levels[n - 1]
+        out.append({"every": 2 ** (n - 1), "read": rounded(read(z)), "guess": rounded(read(guess)) if len(c) else [], "error": rounded(error, 2),
+                    "gap": rounded(distance(guess, z[1:])), "still": rounded(distance(z[1:], z[:-1])), "params": int(u.n_params if n > 1 else m.n_params - sum(x.n_params for x in m.levels[1:]))})
+    chance = np.abs(lab.readout.states - lab.readout.states.mean(0)).mean(0)
+    return {"levels": out, "chance": rounded(chance, 1), "frames": [png(f) for f in frames], "states": rounded(states)}
+
+
+def familiar(r):
+    """How well the model foresees in this space, compared with the original one: ten short random walks in each."""
+    def walk(lab):
+        rng, wrong, still = np.random.default_rng(0), [], []
+        for _ in range(10):
+            points = [lab.world.place(rng) for _ in range(4)]
+            _, frames, moves = simulate(lab, lab.world.random(rng), points)
+            z = lab.model.encode(frames)
+            wrong.append(distance(one_step(lab, z, normalize(lab.world, moves)), z[1:]).mean())
+            still.append(distance(z[1:], z[:-1]).mean())
+        return {"error": float(np.mean(wrong)), "still": float(np.mean(still))}
+    here, base = Lab.of(r), Lab.of({"world": r.get("world")})
+    return {"here": walk(here), "original": walk(base)}
+
+
+def live(r):
+    """The agent on its own: it looks, plans, moves a little, looks again, one goal after the other."""
+    lab = Lab.of(r)
+    W, m = lab.world, lab.model
+    if W.name == "pusht":
+        raise ValueError(tx("Disponibile solo nei mondi a stanze", "Available only in the worlds with rooms"))
+    e, rng = W(numbers(r.get("state"), len(W.start), "state")), np.random.default_rng(integer(r, "seed", 42, 0, 10 ** 6))
+    goals = r.get("goals", [])
+    if not isinstance(goals, list) or len(goals) > 5:
+        raise ValueError(tx("Al massimo 5 obiettivi", "At most 5 goals"))
+    goals = [W.nearest(numbers(g, 2, "goals")).tolist() for g in goals]
+    while len(goals) < 3 and not r.get("goals"):  # none given: it gets three at random, one far from the other
+        p = W.place(rng)
+        if math.dist(p, goals[-1] if goals else e.p) > 60 and W.reachable(e.p, p):
+            goals.append(p)
+    deep = isinstance(m, HJEPA) and r.get("levels") != 1
+    budget = BUDGET if isinstance(m, HJEPA) else 100
+    yield {"goals": rounded(goals, 1), "frame": png(e.frame()), "budget": budget}
+    for i, g in enumerate(goals):
+        if not W.reachable(e.p, g):
+            yield {"goal": i, "end": True, "blocked": True}
+            continue
+        zg, steps, done = m.encode(W([*g, *e.state()[2:]]).frame()[None])[0], 0, W.reached(e.state(), g)
+        while steps < budget and not done:
+            z, call = m.encode(e.frame()[None])[0], steps // REPLAN
+            shown = []
+            if deep:
+                for x in plan_levels(m, z, zg, horizons()[call], rng):
+                    read = lab.levels[x["level"] - 1][0]
+                    path = lambda v: rounded([s[:2] for s in read(v)], 1)
+                    shown.append({"level": x["level"], "path": path(x["states"]), "others": [path(o) for o in x["others"]]})
+                acts = x["actions"]
+            else:
+                ahead = schedule(BUDGET // REPLAN, 23)[call] if isinstance(m, HJEPA) else 5
+                start, last = z[None, None], 2 if ahead > 1 else 1
+                dream = lambda a: m.rollout(np.repeat(start, len(a), 0), a, history=1 if isinstance(m, HJEPA) else None)
+                for plans, _, acts in cem(lambda a: distance(dream(a)[:, -last:], zg).sum(1), ahead, BLOCK * 2, rng, 300, 30, 15):
+                    pass
+                seen = dream(np.concatenate([acts[None], plans[1::25]]))
+                path = [rounded([s[:2] for s in lab.readout(v)], 1) for v in seen]
+                shown.append({"level": 1, "path": path[0], "others": path[1:]})
+            yield {"goal": i, "steps": steps, "plan": shown, "energy": float(distance(z, zg))}
+            for block in denormalize(W, acts[:REPLAN // BLOCK]):
+                trail = []
+                for a in block:
+                    e.step(a)
+                    trail.append(e.state()[:2])
+                    steps += 1
+                    if done := bool(W.reached(e.state(), g)):
+                        break
+                yield {"goal": i, "steps": steps, "trail": rounded(trail, 1), "frame": png(e.frame())}
+                if done:
+                    break
+        yield {"goal": i, "end": True, "done": done, "steps": steps}
+
+
 def architecture(r):
     m = Lab.of(r).model
     count = lambda *names: int(sum(v.size for k, v in m.w.items() if k.startswith(names) and "running_" not in k))
     return {"dim": m.dim, "patch": m.patch, "history": m.history, "enc_layers": m.enc_layers, "enc_heads": m.enc_heads, "pred_layers": m.pred_layers,
-            "pred_heads": m.pred_heads, "params": {"encoder": count("encoder.", "projector."), "action": count("action_encoder."),
-                                                   "predictor": count("predictor.", "pred_proj."), "total": m.n_params}}
+            "pred_heads": m.pred_heads, "levels": len(getattr(m, "levels", [m])), "params": {"encoder": count("encoder.", "projector."), "action": count("action_encoder."),
+                                                   "predictor": count("predictor.", "pred_proj."), "total": int(m.n_params)}}
 
 
 def worlds():
-    return {"worlds": [{"name": n, "ready": os.path.exists(weights.path(n)), "repo": weights.FILES[n][0], "mb": weights.SIZE,
-                        "size": w.size, "start": w.start, "goal": w.goal} for n, w in WORLDS.items()], "max_moves": MAX_MOVES}
+    return {"worlds": [{"name": n, "ready": os.path.exists(weights.path(n)), "repo": weights.FILES[n][0], "mb": weights.FILES[n][3],
+                        "size": w.size, "start": w.start, "goal": w.goal, "params": 21.7 if n == "fourroom" else 18.0,
+                        "doors": list(getattr(w, "doors", [])), "half": getattr(w, "half", 0)} for n, w in WORLDS.items()], "max_moves": MAX_MOVES}
 
 
 def download(r):
@@ -307,8 +439,8 @@ def download(r):
         yield {"done": done}
 
 
-ACTIONS = {f.__name__: f for f in (analyze, encoder, action, latent, surprise, energy, architecture)}
-STREAMS = {"plan": plan, "download": download}
+ACTIONS = {f.__name__: f for f in (analyze, encoder, action, latent, surprise, energy, architecture, hierarchy, familiar)}
+STREAMS = {"plan": plan, "live": live, "download": download}
 
 
 class Handler(BaseHTTPRequestHandler):

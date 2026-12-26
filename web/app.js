@@ -6,8 +6,8 @@ const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [..
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const num = (x, d = 1) => x == null ? '–' : Number(x).toLocaleString(tx('it-IT', 'en-US'), { minimumFractionDigits: d, maximumFractionDigits: d });
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
-const LABEL = { 'agent x': tx('agente, orizzontale', 'agent, horizontal'), 'agent y': tx('agente, verticale', 'agent, vertical'), 'block x': tx('blocco, orizzontale', 'block, horizontal'), 'block y': tx('blocco, verticale', 'block, vertical') };
-const NAMES = { pusht: tx('Push-T: spingere un blocco', 'Push-T: push a block'), tworooms: tx('TwoRoom: passare da una porta', 'TwoRoom: go through a door') };
+const LABEL = { 'agent x': tx('agente, orizzontale', 'agent, horizontal'), 'agent y': tx('agente, verticale', 'agent, vertical'), 'block x': tx('blocco, orizzontale', 'block, horizontal'), 'block y': tx('blocco, verticale', 'block, vertical'), 'distractor x': tx('disturbo, orizzontale', 'distractor, horizontal'), 'distractor y': tx('disturbo, verticale', 'distractor, vertical') };
+const NAMES = { pusht: tx('Push-T: spingere un blocco', 'Push-T: push a block'), tworooms: tx('TwoRoom: passare da una porta', 'TwoRoom: go through a door'), fourroom: tx('FourRoom: quattro stanze, tre livelli', 'FourRoom: four rooms, three levels') };
 
 const S = { tab: 'architecture', edit: 'start', step: 0, moves: [], layer: 11, head: 0, seed: 0, squeeze: 0, event: 'teleport', at: 2, what: 'agent', luck: 42, color: null, node: 'predictor',
   plan: { rounds: 30, samples: 300, horizon: 5, attempts: 2 } };
@@ -32,18 +32,19 @@ async function* lines(route, body, signal) { // one JSON per line, as they arriv
   }
 }
 const warn = e => { const w = $('#warning'); if (e?.name === 'AbortError') return; w.hidden = !e; w.textContent = e ? (e instanceof TypeError ? tx('Il server non risponde: riavvia l\'app dal terminale.', 'The server is not responding: restart the app from the terminal.') : e.message) : ''; };
-const request = extra => ({ world: S.world.name, state: S.start, moves: S.moves, goal: S.goal, ...extra });
+const request = extra => ({ world: S.world.name, state: S.start, moves: S.moves, goal: S.goal, layout: S.layout, ...extra });
 const image = src => new Promise(ok => { const i = new Image(); i.onload = () => ok(i); i.src = src; });
 
 // ---- the scene ----
 
-const pusht = () => S.world.name === 'pusht';
+const pusht = () => S.world.name === 'pusht', fourroom = () => S.world.name === 'fourroom';
+const names = () => Object.entries(LABEL).filter(([k]) => k.startsWith('agent') || pusht() && k.startsWith('block') || fourroom() && k.startsWith('distractor')).map(e => e[1]);
 const TEE = [[-60, 0], [60, 0], [60, 30], [15, 30], [15, 120], [-15, 120], [-15, 30], [-60, 30]];
 const turned = (s, [x, y]) => [s[2] + x * Math.cos(s[4]) - y * Math.sin(s[4]), s[3] + x * Math.sin(s[4]) + y * Math.cos(s[4])];
 function outline(c, k, s, color, dash = [5, 4]) { // agent and block as outlines, in world units
   c.save(); c.strokeStyle = color; c.lineWidth = 2.5; c.setLineDash(dash);
-  c.beginPath(); c.arc(s[0] * k, s[1] * k, (pusht() ? 15 : 10) * k, 0, 7); c.stroke();
-  if (s.length > 2) { c.beginPath(); TEE.forEach((p, i) => { const [x, y] = turned(s, p); i ? c.lineTo(x * k, y * k) : c.moveTo(x * k, y * k); }); c.closePath(); c.stroke(); }
+  c.beginPath(); c.arc(s[0] * k, s[1] * k, (pusht() ? 15 : fourroom() ? 7 : 10) * k, 0, 7); c.stroke();
+  if (pusht()) { c.beginPath(); TEE.forEach((p, i) => { const [x, y] = turned(s, p); i ? c.lineTo(x * k, y * k) : c.moveTo(x * k, y * k); }); c.closePath(); c.stroke(); }
   c.restore();
 }
 function path(c, k, points, color, dash = [], width = 2.5, dots = true) {
@@ -67,6 +68,7 @@ function drawScene(ghost) {
     if (goal) return outline(c, k, S.goal, css('--goal'), []);
     if (planning()) return outline(c, k, S.goal, css('--goal'), []);
     path(c, k, d.states, css('--real'));
+    if (S.tab === 'hierarchy') return;
     if (S.tab === 'prediction') { path(c, k, d.read_dream, css('--dream'), [6, 4]); outline(c, k, d.read_dream[S.step], css('--dream')); }
   });
   const L = [];
@@ -84,9 +86,10 @@ function drawStage() {
   $$('#edit button').forEach(b => b.setAttribute('aria-pressed', (b.dataset.e === 'goal') === goal));
   $('#controls').hidden = planning();
   $('#stage-title').textContent = goal ? tx('L\'obiettivo', 'The goal') : planning() || !S.step ? tx('La scena', 'The scene') : tx(`Dopo la mossa ${S.step}`, `After move ${S.step}`);
-  const what = pusht() ? tx('la pallina blu o il blocco grigio', 'the blue ball or the gray block') : tx('la pallina rossa', 'the red ball');
+  const what = pusht() ? tx('la pallina blu o il blocco grigio', 'the blue ball or the gray block') : fourroom() ? tx('la pallina rossa o quella blu', 'the red ball or the blue one') : tx('la pallina rossa', 'the red ball');
   $('#hint').textContent = planning() ? tx(`Trascina ${what} per spostare ${goal ? 'l\'obiettivo' : 'la partenza'}.`, `Drag ${what} to move the ${goal ? 'goal' : 'start'}.`)
     : tx(`Clicca dove vuoi mandare la pallina: ogni clic è una mossa di 5 passi. Nella scena iniziale puoi trascinare ${what}.`, `Click where the ball should go: each click is a move of 5 steps. In the starting scene you can drag ${what}.`);
+  if (S.layout) $('#hint').textContent += ' ' + tx('Stai usando lo spazio che hai costruito.', 'You are using the space you built.');
   $('#turn').hidden = !pusht() || !(planning() || S.step === 0);
   if (pusht()) $('#angle').value = Math.round((goal ? S.goal : S.start)[4] * 180 / Math.PI) % 360;
   $('#film').innerHTML = d.frames.map((f, i) => `<button data-i="${i}" aria-pressed="${i === S.step}"><img src="${f}" alt="">${i ? i : tx('inizio', 'start')}</button>`).join('');
@@ -98,7 +101,7 @@ let ticket = 0;
 async function refresh() { // the scene changed: compute everything again
   const t = ++ticket;
   try {
-    const [d, g] = await Promise.all([api('analyze', request()), api('analyze', { world: S.world.name, state: S.goal, moves: [] })]);
+    const [d, g] = await Promise.all([api('analyze', request()), api('analyze', request({ state: S.goal, moves: [] }))]);
     if (t !== ticket) return;
     warn(); S.data = d; S.goalFrame = g.frames[0]; S.step = Math.min(S.step, S.moves.length);
     S.start = d.states[0]; S.goal = g.states[0]; // the server moves things out of the walls
@@ -121,6 +124,7 @@ function addMove(x, y) {
       const near = (i, r) => Math.hypot(p[0] - s[i], p[1] - s[i + 1]) < r;
       const [bx, by] = pusht() ? turned(s, [0, 45]) : [];
       if (near(0, S.world.size / 18)) drag = { s, i: 0, off: [s[0] - p[0], s[1] - p[1]] };
+      else if (fourroom() && near(2, 12)) drag = { s, i: 2, off: [s[2] - p[0], s[3] - p[1]] };
       else if (pusht() && Math.hypot(p[0] - bx, p[1] - by) < 62) drag = { s, i: 2, off: [s[2] - p[0], s[3] - p[1]] };
     }
     if (drag) cv.setPointerCapture(e.pointerId); else if (!planning()) addMove(...p);
@@ -140,7 +144,7 @@ $('#controls').addEventListener('click', e => {
 $('#edit').onclick = e => { const b = e.target.closest('button'); if (b) { S.edit = b.dataset.e; drawStage(); } };
 function example() {
   S.start = [...S.world.start]; S.goal = [...S.world.goal]; S.step = 0; S.edit = 'start';
-  S.moves = pusht() ? [[190, 240], [260, 250], [330, 260], [330, 330]] : [[100, 60], [125, 49], [150, 60], [165, 100]];
+  S.moves = fourroom() ? [[112, 56], [112, 56], [112, 56], [130, 56], [165, 60], [165, 60], [168, 90], [168, 90]] : pusht() ? [[190, 240], [260, 250], [330, 260], [330, 330]] : [[100, 60], [125, 49], [150, 60], [165, 100]];
 }
 
 // ---- pieces shared by the tabs ----
@@ -182,11 +186,11 @@ const needMoves = () => S.moves.length ? '' : `<div class="warning">${tx('Aggiun
 
 const TABS = {
   architecture: tx('Architettura', 'Architecture'), encoder: tx('Dall\'immagine ai numeri', 'From picture to numbers'), action: tx('L\'azione', 'The action'), prediction: tx('La predizione', 'The prediction'),
-  latent: tx('Spazio latente', 'Latent space'), surprise: tx('Sorpresa', 'Surprise'), energy: tx('Energia', 'Energy'), plan: tx('Pianificazione', 'Planning'),
+  latent: tx('Spazio latente', 'Latent space'), surprise: tx('Sorpresa', 'Surprise'), energy: tx('Energia', 'Energy'), plan: tx('Pianificazione', 'Planning'), hierarchy: tx('Gerarchia', 'Hierarchy'), build: tx('Costruisci', 'Build'),
 };
 const DRAW = {
   async architecture(v, ok) {
-    const a = await api('architecture', { world: S.world.name }); if (!ok()) return;
+    const a = await api('architecture', request()); if (!ok()) return;
     const n = x => num(x, 0), d = S.data, k = Math.min(1, S.moves.length), M = x => num(x / 1e6, 1) + tx(' milioni di parametri', ' million parameters');
     const box = (id, tint, x, y, w, t, s) => `<g class="node" role="button" tabindex="0" data-n="${id}" aria-pressed="${S.node === id}" style="--tint:var(${tint})"><rect x="${x}" y="${y}" width="${w}" height="48" rx="6"/><text class="t" x="${x + w / 2}" y="${y + 21}">${t}</text><text class="s" x="${x + w / 2}" y="${y + 38}">${s}</text></g>`;
     const go = (p, dash) => `<path class="fl ${dash ? 'dash' : ''}" d="${p}" marker-end="url(#pu)"/>`;
@@ -213,7 +217,7 @@ const DRAW = {
         [tx('Che cosa predice', 'What it predicts'), tx('ogni pixel o parola', 'every pixel or word'), tx('uno stato astratto', 'an abstract state')],
         [tx('Dettagli imprevedibili', 'Unpredictable details'), tx('deve inventarli', 'must make them up'), tx('può ignorarli', 'can ignore them')],
         [tx('Rischio tipico', 'Typical risk'), tx('spreca capacità sui dettagli', 'wastes capacity on details'), tx('collasso: stati tutti uguali', 'collapse: all states equal')]])}
-      <p class="note">${tx(`Il modello è LeWorldModel (Maes, Le Lidec, Scieur, LeCun, Balestriero, 2026), con i pesi pubblicati dagli autori: ${n(a.params.total)} parametri. Altre JEPA, come I-JEPA e V-JEPA, evitano il collasso in un altro modo: una seconda copia dell'encoder che cambia lentamente.`, `The model is LeWorldModel (Maes, Le Lidec, Scieur, LeCun, Balestriero, 2026), with the weights published by the authors: ${n(a.params.total)} parameters. Other JEPAs, such as I-JEPA and V-JEPA, avoid collapse in another way: a second copy of the encoder that changes slowly.`)}</p>`;
+      ${a.levels > 1 ? `<div class="say">${tx('<b>Qui ce ne sono tre, uno sopra l\'altro.</b> Il disegno mostra il livello 1. Gli altri due hanno la stessa forma, ma partono dallo stato del livello sotto e guardano più lontano: vedi la scheda Gerarchia.', '<b>Here there are three, one on top of the other.</b> The drawing shows level 1. The other two have the same shape, but start from the state of the level below and look further ahead: see the Hierarchy tab.')}</div><p class="note">${tx(`Il modello è H-JEPA (Zhang, Terver, Rabbat, LeCun, Balestriero, 2026), con i pesi pubblicati dagli autori: ${n(a.params.total)} parametri.`, `The model is H-JEPA (Zhang, Terver, Rabbat, LeCun, Balestriero, 2026), with the weights published by the authors: ${n(a.params.total)} parameters.`)}</p>` : `<p class="note">${tx(`Il modello è LeWorldModel (Maes, Le Lidec, Scieur, LeCun, Balestriero, 2026), con i pesi pubblicati dagli autori: ${n(a.params.total)} parametri. Altre JEPA, come I-JEPA e V-JEPA, evitano il collasso in un altro modo: una seconda copia dell'encoder che cambia lentamente.`, `The model is LeWorldModel (Maes, Le Lidec, Scieur, LeCun, Balestriero, 2026), with the weights published by the authors: ${n(a.params.total)} parameters. Other JEPAs, such as I-JEPA and V-JEPA, avoid collapse in another way: a second copy of the encoder that changes slowly.`)}</p>`}`;
     const TEXT = {
       encoder: [`Encoder · ${M(a.params.encoder)}`, tx(`Un Vision Transformer: taglia l'immagine in 16×16 quadratini da ${a.patch} pixel e la elabora in ${a.enc_layers} layer con ${a.enc_heads} teste di attenzione. Tiene solo un token riassuntivo e lo riduce a ${a.dim} numeri. I due encoder del disegno sono lo stesso.`, `A Vision Transformer: it cuts the picture into 16×16 squares of ${a.patch} pixels and processes it in ${a.enc_layers} layers with ${a.enc_heads} attention heads. It keeps only a summary token and reduces it to ${a.dim} numbers. The two encoders in the drawing are the same one.`)],
       action: [`${tx('Encoder delle azioni', 'Action encoder')} · ${M(a.params.action)}`, tx('Una mossa dura 5 passi. L\'encoder li riunisce (orizzontale e verticale: 10 numeri) e li trasforma in un vettore che regola ogni layer del predictor.', 'A move lasts 5 steps. The encoder takes them together (horizontal and vertical: 10 numbers) and turns them into a vector that steers every layer of the predictor.')],
@@ -229,8 +233,8 @@ const DRAW = {
   },
 
   async encoder(v, ok) {
-    const s = S.data.states[S.step], d = await api('encoder', { world: S.world.name, state: s }); if (!ok()) return;
-    const read = S.data.read_z[S.step], names = Object.values(LABEL).slice(0, pusht() ? 4 : 2);
+    const s = S.data.states[S.step], d = await api('encoder', request({ state: s })); if (!ok()) return;
+    const read = S.data.read_z[S.step], rows = names();
     const map = (l, h) => h ? d.attention[l][h - 1] : d.attention[l][0].map((_, i) => d.attention[l].reduce((t, x) => t + x[i], 0) / d.attention[l].length);
     v.innerHTML = `<h2>${tx('Un\'immagine diventa 192 numeri', 'A picture becomes 192 numbers')}</h2>
       <p>${tx('L\'encoder divide l\'immagine in 256 quadratini. Un token riassuntivo li osserva, layer dopo layer: più un quadratino è acceso, più conta. Scegli un layer.', 'The encoder splits the picture into 256 squares. A summary token looks at them, layer after layer: the brighter a square, the more it counts. Pick a layer.')}</p>
@@ -241,8 +245,8 @@ const DRAW = {
       <p class="note">${tx('Verde acqua: positivo. Ruggine: negativo. Grigio: vicino a zero. I singoli numeri non hanno un nome.', 'Teal: positive. Rust: negative. Gray: near zero. The single numbers have no name.')}</p>
       <h3>${tx('Che cosa c\'è dentro', 'What is inside')}</h3>
       <p>${tx('Da quei numeri si può risalire a dove sono gli oggetti: il modello l\'ha imparato senza che nessuno glielo indicasse.', 'From those numbers you can work out where the objects are: the model learned it without anyone pointing it out.')}</p>
-      ${table(['', tx('nella scena', 'in the scene'), tx('letto dai 192 numeri', 'read from the 192 numbers')], [...names.map((n, i) => [n, num(s[i], 0), num(read[i], 0)]), ...(pusht() ? [[tx('blocco, angolo', 'block, angle'), num(s[4] * 180 / Math.PI, 0) + '°', num(read[4] * 180 / Math.PI, 0) + '°']] : [])])}
-      <p class="note">${tx(`Unità della scena, larga ${S.world.size}. La lettura è nostra e non fa parte del modello: confronta lo stato con ${num(d.known, 0)} scene conosciute. Anche una semplice formula lineare trova le posizioni, con correlazione tra ${num(Math.min(...d.linear), 2)} e ${num(Math.max(...d.linear), 3)} su scene nuove.`, `Units of the scene, ${S.world.size} wide. The readout is ours and not part of the model: it compares the state with ${num(d.known, 0)} known scenes. Even a plain linear formula finds the positions, with a correlation between ${num(Math.min(...d.linear), 2)} and ${num(Math.max(...d.linear), 3)} on new scenes.`)}</p>`;
+      ${table(['', tx('nella scena', 'in the scene'), tx('letto dai 192 numeri', 'read from the 192 numbers')], [...rows.map((n, i) => [n, num(s[i], 0), num(read[i], 0)]), ...(pusht() ? [[tx('blocco, angolo', 'block, angle'), num(s[4] * 180 / Math.PI, 0) + '°', num(read[4] * 180 / Math.PI, 0) + '°']] : [])])}
+      <p class="note">${tx(`Unità della scena, larga ${S.world.size}. La lettura è nostra e non fa parte del modello: confronta lo stato con ${num(d.known, 0)} scene conosciute. ${d.linear.length ? `Anche una semplice formula lineare trova le posizioni, con correlazione tra ${num(Math.min(...d.linear), 2)} e ${num(Math.max(...d.linear), 3)} su scene nuove.` : ''}${fourroom() ? ' L\'oggetto di disturbo si legge male: il modello lo ricorda poco, vedi Gerarchia.' : ''}`, `Units of the scene, ${S.world.size} wide. The readout is ours and not part of the model: it compares the state with ${num(d.known, 0)} known scenes. ${d.linear.length ? `Even a plain linear formula finds the positions, with a correlation between ${num(Math.min(...d.linear), 2)} and ${num(Math.max(...d.linear), 3)} on new scenes.` : ''}${fourroom() ? ' The distractor reads poorly: the model hardly remembers it, see Hierarchy.' : ''}`)}</p>`;
     const paint = (cv, m) => drawFrame(cv, d.frame, c => { const top = Math.max(...m), q = cv.width / 16; c.fillStyle = 'rgba(10,16,24,.62)'; c.fillRect(0, 0, cv.width, cv.width); m.forEach((x, i) => { c.fillStyle = `rgba(255,120,190,${.85 * x / top})`; c.fillRect(i % 16 * q, (i >> 4) * q, q, q); }); });
     const show = () => { paint($('#big'), map(S.layer, S.head)); $$('.maps button', v).forEach((b, l) => { b.setAttribute('aria-pressed', l === S.layer); paint($('canvas', b), map(l, S.head)); }); $$('#heads button').forEach((b, i) => b.setAttribute('aria-pressed', i === S.head)); };
     $('.maps', v).onclick = e => { const b = e.target.closest('button'); if (b) { S.layer = +b.dataset.l; show(); } };
@@ -289,14 +293,14 @@ const DRAW = {
 
   async latent(v, ok) {
     const d = await api('latent', request({ seed: S.seed })); if (!ok()) return;
-    const n = pusht() ? 4 : 2;
+    const n = names().length;
     if (S.color == null || S.color >= n) { // start from the quantity most visible on the map
       const link = (a, b) => { const m = v => v.reduce((x, y) => x + y) / v.length, [p, q] = [m(a), m(b)], dot = (u, w) => u.reduce((t, x, i) => t + x * w[i], 0), x = a.map(v => v - p), y = b.map(v => v - q); return dot(x, y) ** 2 / dot(x, x) / dot(y, y); };
       const score = [...Array(n).keys()].map(i => [0, 1].reduce((t, j) => t + link(d.states.map(s => s[i]), d.map.map(p => p[j])), 0)); S.color = score.indexOf(Math.max(...score));
     }
     v.innerHTML = `<h2>${tx('La mappa che il modello si è costruito', 'The map the model built for itself')}</h2>
       <p>${tx('Ogni punto è una scena casuale. La posizione viene dai 192 numeri, il colore dalla scena: se il colore sfuma con ordine, il modello ha messo vicine le scene simili.', 'Each dot is a random scene. Its position comes from the 192 numbers, its color from the scene: if the color fades in order, the model placed similar scenes close together.')}</p>
-      <div class="row"><label for="by">${tx('Colora per:', 'Color by:')}</label><select id="by">${Object.values(LABEL).slice(0, n).map((t, i) => `<option value="${i}" ${i === S.color ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+      <div class="row"><label for="by">${tx('Colora per:', 'Color by:')}</label><select id="by">${names().map((t, i) => `<option value="${i}" ${i === S.color ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
       <canvas id="map" width="1200" height="760" style="width:100%;max-width:820px;border:1px solid var(--line);border-radius:6px;background:var(--surface);display:block" role="img" aria-label="${tx('Mappa dello spazio latente', 'Map of the latent space')}"></canvas>
       <div class="legend"><span>0 <i style="width:90px;height:10px;border:0;border-radius:3px;margin:0 4px;background:linear-gradient(90deg,var(--line),var(--img),rgb(${mix(rgb(css('--img')), DARK.matches ? [255, 255, 255] : [0, 0, 40], .45)}))"></i> ${S.world.size}</span>${S.moves.length ? legend([['--act', tx('le tue mosse', 'your moves')], ['--dream', tx('immaginate', 'imagined'), 1]]) : ''}</div>
       <p class="note">${tx(`È un'ombra: due direzioni su 192, che mostrano il ${num((d.share[0] + d.share[1]) * 100, 0)}% delle differenze tra le scene. Punti vicini qui possono essere lontani nelle altre direzioni.`, `It is a shadow: two directions out of 192, showing ${num((d.share[0] + d.share[1]) * 100, 0)}% of the differences between scenes. Dots close here can be far apart in the other directions.`)}</p>
@@ -345,14 +349,14 @@ const DRAW = {
   },
 
   async energy(v, ok) {
-    if (!pusht()) S.what = 'agent';
-    const what = S.what === 'block' ? tx('il blocco', 'the block') : tx('la pallina', 'the ball');
+    const two = pusht() || fourroom(); if (!two) S.what = 'agent';
+    const what = S.what === 'block' ? fourroom() ? tx('la pallina blu', 'the blue ball') : tx('il blocco', 'the block') : tx('la pallina', 'the ball');
     v.innerHTML = `<h2>${tx('Quanto manca all\'obiettivo, secondo il modello', 'How far the goal is, according to the model')}</h2>
       <p>${tx(`LeCun chiama energia un numero basso quando le cose vanno bene insieme. Qui è la distanza tra lo stato di una scena e quello dell'obiettivo. Spostiamo ${what} in ogni punto e misuriamo.`, `LeCun calls energy a number that is low when things fit together. Here it is the distance between the state of a scene and the state of the goal. We move ${what} to every point and measure.`)}</p>
-      ${pusht() ? `<div class="row"><span class="seg" id="what"><button data-w="agent" aria-pressed="${S.what === 'agent'}">${tx('sposta la pallina', 'move the ball')}</button><button data-w="block" aria-pressed="${S.what === 'block'}">${tx('sposta il blocco', 'move the block')}</button></span></div>` : ''}
+      ${two ? `<div class="row"><span class="seg" id="what"><button data-w="agent" aria-pressed="${S.what === 'agent'}">${tx('sposta la pallina', 'move the ball')}</button><button data-w="block" aria-pressed="${S.what === 'block'}">${fourroom() ? tx('sposta la pallina blu', 'move the blue ball') : tx('sposta il blocco', 'move the block')}</button></span></div>` : ''}
       <canvas class="sq-c" id="heat" width="560" height="560" style="max-width:520px" role="img" aria-label="${tx('Mappa dell\'energia', 'Energy map')}"></canvas><div id="scale" class="note">${tx('Calcolo di 256 scene…', 'Computing 256 scenes…')}</div>
       <div class="say">${pusht() ? tx('<b>Che cosa osservare.</b> Sposta il blocco: se una valle scende verso l\'obiettivo, basta seguirla. Dove la mappa è piatta, il modello sa che l\'obiettivo è lontano ma non da che parte andare.', '<b>What to look for.</b> Move the block: if a valley slopes down to the goal, following it is enough. Where the map is flat, the model knows the goal is far but not which way to go.') : tx('<b>Che cosa osservare.</b> In questo mondo la valle è un pozzo stretto: quasi ovunque l\'obiettivo sembra ugualmente lontano. Chi non ci passa sopra con l\'immaginazione non sa da che parte andare. Prova un obiettivo lontano nella scheda Pianificazione.', '<b>What to look for.</b> In this world the valley is a narrow well: almost everywhere the goal looks equally far. Unless imagination happens to cross it, there is no hint of which way to go. Try a faraway goal in the Planning tab.')}</div>`;
-    if (pusht()) $('#what').onclick = e => { const b = e.target.closest('button'); if (b) { S.what = b.dataset.w; draw(); } };
+    if (two) $('#what').onclick = e => { const b = e.target.closest('button'); if (b) { S.what = b.dataset.w; draw(); } };
     const d = await api('energy', request({ what: S.what })); if (!ok()) return;
     const vals = d.grid.filter(x => x != null), lo = Math.min(...vals), hi = Math.max(...vals), cv = $('#heat'), q = cv.width / d.n;
     const near = [94, 36, 20], far = [253, 236, 224], mid = [226, 120, 62], shade = t => t < .5 ? mix(near, mid, t * 2) : mix(mid, far, t * 2 - 1);
@@ -374,11 +378,11 @@ const DRAW = {
       <div class="two"><div><canvas class="sq-c" id="arena" width="520" height="520" role="img" aria-label="${tx('Futuri immaginati', 'Imagined futures')}"></canvas>
       <div class="legend">${legend([['--dream', tx('futuri immaginati', 'imagined futures')], ['--real', tx('percorso reale', 'real path')], ['--goal', tx('obiettivo', 'goal')]])}</div></div>
       <div id="c"></div></div><div class="film" id="run"></div>
-      <p class="note">${tx('Il traguardo è quello degli autori: ', 'Success is defined as the authors do: ')}${pusht() ? tx('pallina e blocco a meno di 20 unità in totale, angolo entro 20°.', 'ball and block within 20 units overall, angle within 20°.') : tx('pallina a meno di 16 unità.', 'ball within 16 units.')} ${tx('I valori iniziali sono quelli del codice pubblicato dagli autori. Ogni avvio estrae futuri diversi: ripetendo, l\'esito può cambiare. I percorsi immaginati sono quelli della pallina, secondo la nostra lettura.', 'The initial values are those of the code published by the authors. Each run draws different futures: repeating, the outcome can change. The imagined paths are the ball\'s, according to our readout.')}</p>`;
+      <p class="note">${tx('Il traguardo è quello degli autori: ', 'Success is defined as the authors do: ')}${pusht() ? tx('pallina e blocco a meno di 20 unità in totale, angolo entro 20°.', 'ball and block within 20 units overall, angle within 20°.') : tx('pallina a meno di 16 unità.', 'ball within 16 units.')} ${fourroom() ? tx('Qui decide solo il livello 1: per il piano a tre livelli vai in Costruisci.', 'Here level 1 decides alone: for the three-level plan go to Build.') : tx('I valori iniziali sono quelli del codice pubblicato dagli autori.', 'The initial values are those of the code published by the authors.')} ${tx('Ogni avvio estrae futuri diversi: ripetendo, l\'esito può cambiare. I percorsi immaginati sono quelli della pallina, secondo la nostra lettura.', 'Each run draws different futures: repeating, the outcome can change. The imagined paths are the ball\'s, according to our readout.')}</p>`;
     $$('[data-k]', v).forEach(i => { i.oninput = () => { P[i.dataset.k] = +i.value; $('b', i.parentNode).textContent = i.value; }; });
     const preset = (s, g) => () => { S.start = s; S.goal = g; S.edit = 'start'; refresh(); };
     $('#near').onclick = preset([...S.world.start], [...S.world.goal]);
-    $('#far').onclick = pusht() ? preset([90, 90, 150, 150, 2.4, 0, 0], [400, 420, 380, 340, .4, 0, 0]) : preset([50, 180], [185, 185]);
+    $('#far').onclick = pusht() ? preset([90, 90, 150, 150, 2.4, 0, 0], [400, 420, 380, 340, .4, 0, 0]) : fourroom() ? preset([60, 60, 60, 180], [170, 170, 60, 180]) : preset([50, 180], [185, 185]);
     const goalOn = (c, k) => outline(c, k, S.goal, css('--goal'), []);
     drawFrame($('#arena'), S.data.frames[0], goalOn);
     $('#go').onclick = async () => {
@@ -410,10 +414,148 @@ const DRAW = {
     };
     $('#stop').onclick = () => S.stop?.abort();
   },
+
+  async hierarchy(v, ok) {
+    const d = await api('hierarchy', request()); if (!ok()) return;
+    const far = [5, 10, 20], w = e => 100 * e / S.world.size, ball = l => (l.error[0] + l.error[1]) / 2, blue = l => (l.error[2] + l.error[3]) / 2, chance = (d.chance[2] + d.chance[3]) / 2;
+    v.innerHTML = `<h2>${tx('Tre modelli, uno sopra l\'altro', 'Three models, one on top of the other')}</h2>
+      <p>${tx('Un modello che immagina 5 passi alla volta deve sommare molte predizioni per arrivare lontano, e gli errori si sommano. H-JEPA aggiunge due livelli: ognuno guarda solo lo stato del livello sotto e fa passi lunghi il doppio.', 'A model that imagines 5 steps at a time must chain many predictions to get far, and errors add up. H-JEPA adds two levels: each looks only at the state of the level below and takes strides twice as long.')}</p>
+      <div class="three">${d.levels.map((l, i) => `<figure><h3>${tx('Livello', 'Level')} ${i + 1}</h3><canvas class="sq-c" width="420" height="420" role="img" aria-label="${tx('Predizioni del livello', 'Predictions of level')} ${i + 1}"></canvas><figcaption class="note">${tx(`Una predizione = ${far[i]} passi.`, `One prediction = ${far[i]} steps.`)} ${l.guess.length ? tx(`Predizioni sulle tue mosse: ${l.guess.length}.`, `Predictions along your moves: ${l.guess.length}.`) : tx(`Servono almeno ${2 ** i} mosse.`, `At least ${2 ** i} moves are needed.`)}</figcaption></figure>`).join('')}</div>
+      <div class="legend">${legend([['--real', tx('dove arriva davvero', 'where it really ends up')], ['--dream', tx('dove il livello la predice', 'where the level predicts it'), 1]])}</div>
+      <h3>${tx('Che cosa ricorda ogni livello', 'What each level remembers')}</h3>
+      <p>${tx('La pallina rossa è quella che si comanda. Quella blu va per conto suo e ogni tanto salta altrove: nessuno può prevederla. Proviamo a leggere la posizione di entrambe dallo stato di ogni livello.', 'The red ball is the one under control. The blue one goes its own way and now and then jumps elsewhere: nobody can predict it. Let us try to read the position of both from the state of each level.')}</p>
+      ${table(['', tx('errore sulla pallina rossa', 'error on the red ball'), tx('errore su quella blu', 'error on the blue one')], [...d.levels.map((l, i) => [tx('Livello ', 'Level ') + (i + 1), num(w(ball(l)), 1) + '%', num(w(blue(l)), 1) + '%']), [tx('tirando a indovinare', 'just guessing'), num(w((d.chance[0] + d.chance[1]) / 2), 1) + '%', num(w(chance), 1) + '%']])}
+      <div class="say">${tx('<b>Che cosa osservare.</b> Tutti i livelli sanno dov\'è la pallina rossa. Quella blu invece svanisce salendo: ciò che non si può prevedere non serve a pianificare. Una JEPA può permettersi di dimenticarlo, un modello che disegna ogni pixel no.', '<b>What to look for.</b> Every level knows where the red ball is. The blue one instead fades going up: what cannot be predicted does not help planning. A JEPA can afford to forget it, a model that draws every pixel cannot.')}</div>
+      <p class="note">${tx('Errore medio in percentuale sulla larghezza della scena, su scene tenute da parte. La lettura è nostra: un errore alto dice che l\'informazione è difficile da ritrovare, non che manchi del tutto. Le azioni dei livelli 2 e 3 sono 4 numeri imparati, che riassumono un tratto di strada.', 'Average error as a percentage of the scene width, on scenes kept aside. The readout is ours: a high error says the information is hard to find, not that it is completely missing. The actions of levels 2 and 3 are 4 learned numbers, which sum up a stretch of road.')}</p>`;
+    $$('.three canvas', v).forEach((cv, i) => drawFrame(cv, d.frames[0], (c, k) => { const l = d.levels[i], at = d.states.filter((_, j) => j % l.every === 0); path(c, k, at, css('--real'));
+      l.guess.forEach((g, j) => { path(c, k, [at[j], g], css('--dream'), [6, 4], 2, false); c.fillStyle = css('--dream'); c.beginPath(); c.arc(g[0] * k, g[1] * k, 5, 0, 7); c.fill(); }); }));
+  },
+
+  async build(v) {
+    const w = S.world, L = S.layout ||= { doors: [...w.doors], blocks: [], middle: true, distractor: true }, tools = { move: tx('Sposta', 'Move'), wall: tx('Muro', 'Wall'), goal: tx('Obiettivo', 'Goal'), erase: tx('Togli', 'Remove') };
+    S.tool ||= 'move'; S.goals ||= []; S.levels ||= 3;
+    const HELP = { move: tx('Trascina pallina, porte, muri o obiettivi.', 'Drag the ball, doors, walls or goals.'), wall: tx('Trascina per disegnare un muro. Al massimo 8.', 'Drag to draw a wall. At most 8.'), goal: tx('Clicca per aggiungere un obiettivo. Al massimo 5: li raggiunge in ordine.', 'Click to add a goal. At most 5: it reaches them in order.'), erase: tx('Clicca un muro o un obiettivo per toglierlo, una porta per chiuderla o riaprirla.', 'Click a wall or a goal to remove it, a door to close or reopen it.') };
+    v.innerHTML = `<h2>${tx('Costruisci uno spazio e guardalo muoversi', 'Build a space and watch it move')}</h2>
+      <p>${tx('Disegna muri, sposta le porte, metti uno o più obiettivi. Poi il modello fa tutto da solo: guarda, immagina, fa 10 passi, guarda di nuovo.', 'Draw walls, move the doors, set one or more goals. Then the model does everything on its own: it looks, imagines, takes 10 steps, looks again.')}</p>
+      <div class="yard"><div><canvas id="yard" width="896" height="896" role="img" aria-label="${tx('Lo spazio da costruire', 'The space to build')}"></canvas>
+      <div class="legend" id="yl"></div></div><div>
+      <h3>${tx('Costruisci', 'Build')}</h3><span class="seg wrap" id="tools">${Object.entries(tools).map(([k, t]) => `<button data-t="${k}">${t}</button>`).join('')}</span><p class="note" id="help"></p>
+      <label class="check"><input type="checkbox" id="middle" ${L.middle ? 'checked' : ''}> ${tx('muri tra le stanze', 'walls between rooms')}</label>
+      ${fourroom() ? `<label class="check"><input type="checkbox" id="blue" ${L.distractor ? 'checked' : ''}> ${tx('pallina blu di disturbo', 'blue distracting ball')}</label>` : ''}
+      <div class="row"><button id="maze">${tx('Esempio con ostacoli', 'Example with obstacles')}</button><button id="plain">${tx('Spazio originale', 'Original space')}</button></div>
+      <h3>${tx('Fallo muovere', 'Make it move')}</h3>
+      ${fourroom() ? `<div class="row"><span class="note">${tx('Pianifica con', 'Plan with')}</span><span class="seg" id="lev"><button data-l="3">${tx('3 livelli', '3 levels')}</button><button data-l="1">${tx('1 livello', '1 level')}</button></span></div>` : ''}
+      <div class="row"><button class="primary" id="run">${tx('Avvia', 'Start')}</button><button id="halt" disabled>Stop</button></div>
+      <div class="say" id="news" aria-live="polite">${tx('Senza obiettivi ne sceglie tre a caso.', 'With no goals it picks three at random.')}</div><div id="score"></div>
+      <h3>${tx('Quanto gli è familiare', 'How familiar it is')}</h3>
+      <p class="note">${tx('Il modello ha imparato in un solo tipo di spazio. Più ti allontani, più immagina male.', 'The model learned in a single kind of space. The further you go from it, the worse it imagines.')}</p>
+      <button id="gauge">${tx('Misura', 'Measure')}</button><div id="known" aria-live="polite"></div></div></div>
+      <p class="note">${tx('Il traguardo è a 16 unità dall\'obiettivo, come nelle prove degli autori.', 'Success is within 16 units of the goal, as in the authors\' tests.')} ${fourroom() ? tx('Ha 210 passi per obiettivo, con i loro orizzonti. Gli autori migliorano i piani con i gradienti; qui la ricerca estrae e seleziona, quindi i risultati non sono confrontabili con i loro.', 'It has 210 steps per goal, with their horizons. The authors improve plans with gradients; here the search draws and selects, so results are not comparable with theirs.') : tx('Ha 100 passi per obiettivo.', 'It has 100 steps per goal.')} ${tx('Lo spazio costruito vale anche nelle altre schede. I percorsi immaginati vengono dalla nostra lettura.', 'The space you build is used in the other tabs too. Imagined paths come from our readout.')}</p>`;
+    const cv = $('#yard'), c = cv.getContext('2d'), k = cv.width / 224, old = S.shut ||= {}, doorAt = i => i < 2 ? [112, L.doors[i] ?? old[i]] : [L.doors[i] ?? old[i], 112];
+    let busy = false, draft = null, drag = null;
+    const flags = () => S.goals.forEach((g, i) => { c.strokeStyle = c.fillStyle = css('--goal'); c.lineWidth = 3; c.beginPath(); c.arc(g[0] * k, g[1] * k, 8 * k, 0, 7); c.stroke(); c.font = `700 ${7 * k}px system-ui`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(i + 1, g[0] * k, g[1] * k); });
+    const paint = () => { // the same drawing the model will see, plus the goals
+      const box = (x, y, a, b, col = '#000') => { c.fillStyle = col; c.fillRect(x * k, y * k, (a - x) * k, (b - y) * k); };
+      const ball = (p, col) => { const r = pusht() ? 0 : fourroom() ? 3.5 : 7, g = c.createRadialGradient(p[0] * k, p[1] * k, 0, p[0] * k, p[1] * k, r * 2.6 * k); g.addColorStop(0, col); g.addColorStop(.35, col + 'b0'); g.addColorStop(1, col + '00'); c.fillStyle = g; c.beginPath(); c.arc(p[0] * k, p[1] * k, r * 2.6 * k, 0, 7); c.fill(); };
+      box(0, 0, 224, 224, '#fff');
+      if (L.middle) { box(107, 0, 118, 224); if (fourroom()) box(0, 107, 224, 118); L.doors.forEach((d, i) => { if (d != null) i < 2 ? box(107, d - w.half, 118, d + w.half + 1, '#fff') : box(d - w.half, 107, d + w.half + 1, 118, '#fff'); else { const [x, y] = doorAt(i); c.fillStyle = '#fff'; c.font = `600 ${8 * k}px system-ui`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('×', x * k + k / 2, y * k); } }); }
+      [...L.blocks, ...(draft ? [draft] : [])].forEach(b => box(Math.min(b[0], b[2]), Math.min(b[1], b[3]), Math.max(b[0], b[2]), Math.max(b[1], b[3]), '#000'));
+      for (const [x, y, a, b] of [[10, 0, 14, 224], [210, 0, 214, 224], [0, 10, 224, 14], [0, 210, 224, 214]]) box(x, y, a, b);
+      if (fourroom() && L.distractor) ball(S.start.slice(2), '#0072b2'); ball(S.start, '#ff0000'); flags();
+    };
+    const tidy = () => { $$('#tools button').forEach(b => b.setAttribute('aria-pressed', b.dataset.t === S.tool)); $$('#lev button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.l === S.levels)); $('#help').textContent = HELP[S.tool]; cv.style.cursor = S.tool === 'move' ? 'grab' : 'crosshair'; $('#yl').innerHTML = legend([['--goal', tx('obiettivi', 'goals')]]); };
+    const changed = () => { S.dirty = true; $('#known').innerHTML = ''; paint(); };
+    const at = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * 224, (e.clientY - r.top) / r.height * 224]; };
+    const near = (p, q, r) => q[0] != null && q[1] != null && Math.hypot(p[0] - q[0], p[1] - q[1]) < r, inside = (p, b) => p[0] > b[0] - 2 && p[0] < b[2] + 2 && p[1] > b[1] - 2 && p[1] < b[3] + 2;
+    const clamp = (x, a = 22, b = 202) => Math.min(b, Math.max(a, x)), limits = i => fourroom() ? i % 2 ? [134, 193] : [31, 90] : [30, 194]; // the server checks again
+    const pick = p => { const g = S.goals.findIndex(q => near(p, q, 11)), d = L.middle ? L.doors.findIndex((_, i) => near(p, doorAt(i), 13)) : -1, b = L.blocks.findIndex(b => inside(p, b)); return near(p, S.start, 12) ? ['start', 0] : g >= 0 ? ['goal', g] : fourroom() && L.distractor && near(p, S.start.slice(2), 9) ? ['blue', 0] : b >= 0 ? ['block', b] : d >= 0 ? ['door', d] : null; };
+    cv.onpointerdown = e => {
+      if (busy) return; const p = at(e), hit = pick(p);
+      if (S.tool === 'wall') { if (L.blocks.length < 8) { draft = [...p, ...p]; cv.setPointerCapture(e.pointerId); } return; }
+      if (S.tool === 'goal') { if (S.goals.length < 5) S.goals.push(p.map(x => clamp(x))); return paint(); }
+      if (!hit) return;
+      const [kind, i] = hit;
+      if (S.tool === 'move') { drag = { kind, i, from: p, block: kind === 'block' && [...L.blocks[i]] }; return cv.setPointerCapture(e.pointerId); }
+      if (kind === 'goal') { S.goals.splice(i, 1); return paint(); }
+      if (kind === 'block') L.blocks.splice(i, 1);
+      if (kind === 'door') { if (L.doors[i] == null) L.doors[i] = old[i] ?? w.doors[i]; else { old[i] = L.doors[i]; L.doors[i] = null; } }
+      changed();
+    };
+    cv.onpointermove = e => {
+      const p = at(e);
+      if (draft) { draft[2] = clamp(p[0], 14, 210); draft[3] = clamp(p[1], 14, 210); return paint(); }
+      if (!drag) return;
+      const { kind, i, from, block } = drag;
+      if (kind === 'start') S.start.splice(0, 2, clamp(p[0]), clamp(p[1]));
+      if (kind === 'blue') S.start.splice(2, 2, clamp(p[0]), clamp(p[1]));
+      if (kind === 'goal') S.goals[i] = p.map(x => clamp(x));
+      if (kind === 'door' && L.doors[i] != null) L.doors[i] = Math.round(clamp(p[i < 2 ? 1 : 0], ...limits(i)));
+      if (kind === 'block') { const dx = clamp(p[0] - from[0], 14 - block[0], 210 - block[2]), dy = clamp(p[1] - from[1], 14 - block[1], 210 - block[3]); L.blocks[i] = [block[0] + dx, block[1] + dy, block[2] + dx, block[3] + dy]; }
+      paint();
+    };
+    cv.onpointerup = cv.onpointercancel = () => {
+      if (draft) { const b = [Math.min(draft[0], draft[2]), Math.min(draft[1], draft[3]), Math.max(draft[0], draft[2]), Math.max(draft[1], draft[3])]; draft = null; if (b[2] - b[0] >= 4 && b[3] - b[1] >= 4) L.blocks.push(b); return changed(); }
+      if (drag) { drag = null; changed(); }
+    };
+    $('#tools').onclick = e => { const b = e.target.closest('button'); if (b) { S.tool = b.dataset.t; tidy(); } };
+    if ($('#lev')) $('#lev').onclick = e => { const b = e.target.closest('button'); if (b && !busy) { S.levels = +b.dataset.l; tidy(); } };
+    $('#middle').onchange = e => { L.middle = e.target.checked; changed(); };
+    if ($('#blue')) $('#blue').onchange = e => { L.distractor = e.target.checked; changed(); };
+    const fresh = (layout, start, goals) => () => { S.layout = layout; S.start = [...start]; S.goals = goals; S.dirty = true; draw(); };
+    $('#plain').onclick = fresh(null, w.start, []);
+    $('#maze').onclick = fourroom() ? fresh({ doors: [56, 168, 56, null], blocks: [[150, 80, 200, 88]], middle: true, distractor: true }, [60, 60, 170, 180], [[165, 50], [60, 165]]) : fresh({ doors: [80], blocks: [[50, 120, 85, 130]], middle: true, distractor: true }, [70, 70], [[150, 70], [70, 90]]);
+    const lock = on => { busy = on; $$('.yard button, .yard input', v).forEach(b => { b.disabled = on; }); $('#halt').disabled = !on; };
+    const attempt = async (job) => { // one long request at a time, stopped by Stop or by changing tab
+      const me = view, stop = S.stop = new AbortController(); lock(true); warn();
+      try { await job(stop.signal, () => { if (me !== view) { stop.abort(); return false; } return true; }); } catch (e) { if (me === view) { warn(e); if (e.name === 'AbortError') $('#news').textContent = tx('Interrotto.', 'Stopped.'); } }
+      if (me === view) lock(false);
+    };
+    $('#halt').onclick = () => S.stop?.abort();
+    $('#gauge').onclick = () => attempt(async (signal, on) => {
+      $('#known').innerHTML = `<p class="note">${tx('Prova 40 mosse in questo spazio…', 'Trying 40 moves in this space…')}</p>`;
+      const d = await api('familiar', request(), signal); if (!on()) return;
+      const ratio = d.here.error / d.original.error, lost = d.here.error > d.here.still;
+      $('#known').innerHTML = stats([['×' + num(ratio), tx('errore rispetto allo spazio originale', 'error compared with the original space')]]) + `<div class="say">${lost ? tx('<b>Non lo capisce.</b> Sbaglia più di chi risponde "non cambia nulla".', '<b>It does not understand it.</b> It is more wrong than answering "nothing changes".') : ratio < 1.5 ? tx('<b>Si sente a casa.</b> Immagina quasi come nello spazio che conosce.', '<b>It feels at home.</b> It imagines almost as in the space it knows.') : tx('<b>Se la cava.</b> Immagina peggio, ma ancora molto meglio di chi risponde "non cambia nulla".', '<b>It copes.</b> It imagines worse, but still much better than answering "nothing changes".')}</div><p class="note">${tx(`Errore qui ${num(d.here.error, 0)}, nello spazio originale ${num(d.original.error, 0)}, rispondendo "non cambia nulla" ${num(d.here.still, 0)}.`, `Error here ${num(d.here.error, 0)}, in the original space ${num(d.original.error, 0)}, answering "nothing changes" ${num(d.here.still, 0)}.`)}</p>`;
+    });
+    $('#run').onclick = () => attempt(async (signal, on) => {
+      let frame = null, plan = null, trail = [S.start.slice(0, 2)], budget = 0, mine = S.goals; const done = [];
+      $('#score').innerHTML = ''; $('#news').textContent = tx('Osserva lo spazio…', 'Looking at the space…');
+      $('#yl').innerHTML = legend([['--goal', tx('obiettivi', 'goals')], ['--real', tx('percorso reale', 'real path')], ['--dream', fourroom() && S.levels === 3 ? tx('futuro immaginato: il numero è il livello', 'imagined future: the number is the level') : tx('futuri immaginati', 'imagined futures')]]);
+      const show = () => drawFrame(cv, frame, () => {
+        path(c, k, trail, css('--real'), [], 5, false);
+        (plan || []).forEach(p => {
+          const col = css('--dream'), deep = plan.length > 1, end = p.path.at(-1);
+          c.globalAlpha = .2; p.others.forEach(o => path(c, k, o, col, [], 2, false)); c.globalAlpha = 1;
+          path(c, k, p.path, col, [[], [], [16, 8], [5, 10]][p.level], p.level === 1 ? 7 : 4);
+          if (deep) { c.fillStyle = col; c.beginPath(); c.arc(end[0] * k, end[1] * k, 15, 0, 7); c.fill(); c.fillStyle = css('--surface'); c.font = '700 20px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(p.level, end[0] * k, end[1] * k); }
+        });
+        flags();
+      });
+      try {
+        for await (const e of lines('live', { ...request({ goals: mine, levels: S.levels, seed: S.luck++ }), moves: undefined }, signal)) {
+          if (!on()) return;
+          if (e.goals) { S.goals = e.goals; frame = e.frame; budget = e.budget; S.dirty = true; }
+          if (e.frame) frame = e.frame;
+          if (e.plan) plan = e.plan; // stays visible while it acts
+          if (e.trail) trail.push(...e.trail);
+          if (e.plan || e.trail) $('#news').textContent = tx(`Obiettivo ${e.goal + 1} di ${S.goals.length}: ${e.steps} passi su ${budget}.`, `Goal ${e.goal + 1} of ${S.goals.length}: ${e.steps} steps out of ${budget}.`);
+          if (e.end) {
+            done.push([e.goal + 1, e.blocked ? tx('irraggiungibile: è chiuso dai muri', 'unreachable: walled off') : e.done ? tx('raggiunto', 'reached') : tx('non raggiunto', 'not reached'), e.blocked ? '–' : e.steps]);
+            $('#score').innerHTML = table([tx('Obiettivo', 'Goal'), tx('Esito', 'Outcome'), tx('Passi', 'Steps')], done);
+            plan = null;
+          } else show();
+        }
+        const won = done.filter(x => x[1] === tx('raggiunto', 'reached')).length;
+        $('#news').innerHTML = tx(`<b>${won} obiettivi raggiunti su ${done.length}.</b> Ogni avvio estrae futuri diversi: ripetendo, l'esito può cambiare.`, `<b>${won} of ${done.length} goals reached.</b> Each run draws different futures: repeating, the outcome can change.`);
+      } finally { if (!mine.length && on()) S.goals = []; }
+    });
+    tidy(); paint();
+  },
 };
 
 function drawTabs() {
-  const button = k => `<button role="tab" data-s="${k}" aria-selected="${S.tab === k}">${TABS[k]}</button>`, all = Object.keys(TABS);
+  const button = k => `<button role="tab" data-s="${k}" aria-selected="${S.tab === k}">${TABS[k]}</button>`, all = Object.keys(TABS).filter(k => k === 'hierarchy' ? fourroom() : k === 'build' ? !pusht() : true);
+  if (!all.includes(S.tab)) S.tab = 'architecture';
   $('#tabs').innerHTML = `<p class="gr">${tx('Il percorso', 'The path')}</p><div class="route">${all.slice(0, 4).map(button).join('')}</div><p class="gr">${tx('Studiarlo', 'Studying it')}</p>${all.slice(4).map(button).join('')}`;
 }
 async function draw() {
@@ -421,14 +563,17 @@ async function draw() {
   if (!S.data) return;
   try { await DRAW[S.tab](v, () => me === view); if (me === view) warn(); } catch (e) { if (me === view) warn(e); }
 }
-$('#tabs').onclick = e => { const b = e.target.closest('button'); if (!b || !S.data) return; S.tab = b.dataset.s; drawTabs(); drawStage(); scrollTo(0, 0); draw(); };
+$('#tabs').onclick = e => { const b = e.target.closest('button'); if (!b || !S.data) return; S.tab = b.dataset.s; drawTabs(); scrollTo(0, 0);
+  $('#stage').hidden = S.tab === 'build';
+  if (S.dirty && S.tab !== 'build') { S.dirty = false; view++; S.stop?.abort(); $('#view').innerHTML = `<p class="note">${tx('Osservo lo spazio che hai costruito…', 'Looking at the space you built…')}</p>`; return refresh(); }
+  drawStage(); draw(); };
 $('#tabs').onkeydown = e => { const d = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key]; if (!d) return; e.preventDefault(); const all = $$('#tabs button'), n = all[(all.indexOf(document.activeElement) + d + all.length) % all.length]; const k = n.dataset.s; n.click(); $(`#tabs [data-s=${k}]`).focus(); };
 
 // ---- start ----
 
 function getModel() { // the weights are not here yet
   $('#stage').hidden = true; S.data = null; view++;
-  $('#view').innerHTML = `<h2>${tx('Serve il modello', 'The model is needed')}</h2><p>${tx('I pesi di LeWorldModel sono pubblici, con licenza MIT. L\'app li scarica una volta da Hugging Face; immagini e calcoli restano sul tuo computer.', 'The weights of LeWorldModel are public, under the MIT license. The app downloads them once from Hugging Face; pictures and computations stay on your computer.')}</p>
+  $('#view').innerHTML = `<h2>${tx('Serve il modello', 'The model is needed')}</h2><p>${tx('I pesi di questo modello sono pubblici, con licenza MIT. L\'app li scarica una volta da Hugging Face; immagini e calcoli restano sul tuo computer.', 'The weights of this model are public, under the MIT license. The app downloads them once from Hugging Face; pictures and computations stay on your computer.')}</p>
     <div class="get"><b>${NAMES[S.world.name]}</b><p class="note">${S.world.repo} · ${num(S.world.mb, 0)} MB</p><button class="primary" id="get">${tx('Scarica', 'Download')}</button><progress max="1" value="0" hidden></progress></div>`;
   $('#get').onclick = async () => {
     const w = S.world, bar = $('progress'); $('#get').disabled = true; bar.hidden = false; warn();
@@ -436,11 +581,11 @@ function getModel() { // the weights are not here yet
   };
 }
 function open() {
-  localStorage.setItem('world', S.world.name); warn(); S.color = null;
-  $('#card').textContent = `LeWorldModel · ${tx('18 milioni di parametri · stato di 192 numeri', '18 million parameters · state of 192 numbers')}`;
+  localStorage.setItem('world', S.world.name); warn(); S.color = null; S.layout = null; S.goals = []; S.shut = {}; S.dirty = false;
+  $('#card').textContent = `${fourroom() ? 'H-JEPA' : 'LeWorldModel'} · ${num(S.world.params, fourroom() ? 1 : 0)} ${tx('milioni di parametri · stato di 192 numeri', 'million parameters · state of 192 numbers')}`;
   $('#r-enc').textContent = $('#r-pred').textContent = '–'; ticket++; S.stop?.abort();
   drawTabs(); if (!S.world.ready) return getModel();
-  S.data = null; view++; $('#view').innerHTML = `<p class="note">${tx('Carico il modello…', 'Loading the model…')}</p>`; $('#stage').hidden = false; example(); refresh();
+  S.data = null; view++; $('#view').innerHTML = `<p class="note">${tx('Carico il modello…', 'Loading the model…')}</p>`; $('#stage').hidden = S.tab === 'build'; example(); refresh();
 }
 (async () => {
   document.documentElement.lang = LANG;

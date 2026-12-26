@@ -1,19 +1,22 @@
 """Reads a PyTorch weights.pt file without PyTorch.
 
 The file is a zip: data.pkl describes the tensors, data/N holds their numbers. A pickle can run
-arbitrary code when opened, so here only the four names a weights file needs are accepted.
+arbitrary code when opened, so here only the names a weights file needs are accepted. H-JEPA is saved as
+whole PyTorch objects: their classes become empty shells, which hold the tensors and run nothing.
 """
 import collections, hashlib, os, pickle, urllib.request, zipfile
 import numpy as np
 
 HOME = os.environ.get("JEPA_MODELS") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "models")
-SIZE = 72.3  # MB, both files
-FILES = {  # world -> (Hugging Face repository, commit, SHA-256 of weights.pt)
-    "pusht": ("quentinll/lewm-pusht", "22b330c28c27ead4bfd1888615af1340e3fe9052",
+FILES = {  # world -> (Hugging Face repository, commit, file, MB, SHA-256)
+    "pusht": ("quentinll/lewm-pusht", "22b330c28c27ead4bfd1888615af1340e3fe9052", "weights.pt", 72.3,
               "48938400ae3464c9680731287f583a9cb516f55a8ec64ea13a91be47fb15b607"),
-    "tworooms": ("quentinll/lewm-tworooms", "77adaae0bc31deab21c93740d1f8bb947cd0bdec",
+    "tworooms": ("quentinll/lewm-tworooms", "77adaae0bc31deab21c93740d1f8bb947cd0bdec", "weights.pt", 72.3,
                  "566f223624ea4bfb39dbfe6ae731198dd6ea73b7b8919fed6b1ecafca810f7dd"),
+    "fourroom": ("jepa-world-models/h-jepa", "08fc8a21208671a87741f2960aeba9b5db4420e0", "fourroom/fourroom_hjepa_l3/seed42/fourroom_hjepa_l3_object.ckpt", 87.1,
+                 "d40d9f06279c4840e92330923dee437e7742df86bffb985285abf78f2f315163"),
 }
+SHELLS = ("torch.nn.", "torch._C._nn", "transformers.", "models.", "numpy", "_codecs")
 DTYPES = {"FloatStorage": np.dtype("<f4"), "LongStorage": np.dtype("<i8")}
 
 
@@ -23,13 +26,13 @@ def path(world):
 
 def download(world):
     """Yields the fraction downloaded; the file appears in its place only once complete and verified."""
-    repo, commit, sha = FILES[world]
+    repo, commit, file, mb, sha = FILES[world]
     target = path(world)
     os.makedirs(os.path.dirname(target), exist_ok=True)
     part, h, done = f"{target}.{os.getpid()}.part", hashlib.sha256(), 0
     try:
-        with urllib.request.urlopen(f"https://huggingface.co/{repo}/resolve/{commit}/weights.pt", timeout=60) as r, open(part, "wb") as f:
-            total = int(r.headers.get("Content-Length") or SIZE * 1e6)
+        with urllib.request.urlopen(f"https://huggingface.co/{repo}/resolve/{commit}/{file}", timeout=60) as r, open(part, "wb") as f:
+            total = int(r.headers.get("Content-Length") or mb * 1e6)
             while piece := r.read(1 << 20):
                 f.write(piece)
                 h.update(piece)
@@ -43,6 +46,26 @@ def download(world):
             os.remove(part)
 
 
+class Shell:
+    """Stands for a class of the file: keeps its contents, runs none of its code."""
+    def __new__(cls, *a, **k):
+        return object.__new__(cls)
+
+    def __init__(self, *a, **k):
+        pass
+
+    def __setstate__(self, state):
+        if isinstance(state, dict):
+            self.__dict__.update(state)
+
+    def tensors(self, prefix=""):
+        d = self.__dict__
+        out = {prefix + k: v for k, v in {**d.get("_parameters", {}), **d.get("_buffers", {})}.items() if v is not None}
+        for k, v in d.get("_modules", {}).items():
+            out |= v.tensors(f"{prefix}{k}.") if v is not None else {}
+        return out
+
+
 class _Reader(pickle.Unpickler):
     def __init__(self, z, root):
         super().__init__(z.open(f"{root}/data.pkl"))
@@ -53,8 +76,14 @@ class _Reader(pickle.Unpickler):
             return collections.OrderedDict
         if (module, name) == ("torch._utils", "_rebuild_tensor_v2"):
             return self._tensor
+        if (module, name) == ("torch._utils", "_rebuild_parameter"):
+            return lambda data, *_: data
+        if (module, name) in (("__builtin__", "set"), ("builtins", "set")):
+            return set
         if module == "torch" and name in DTYPES:
             return DTYPES[name]
+        if module.startswith(SHELLS):
+            return type(name, (Shell,), {})
         raise pickle.UnpicklingError(f"{module}.{name} is not allowed in a weights file")
 
     def persistent_load(self, pid):
@@ -70,4 +99,5 @@ class _Reader(pickle.Unpickler):
 def read(file):
     with zipfile.ZipFile(file) as z:
         root = next(n for n in z.namelist() if n.endswith("/data.pkl")).rsplit("/", 1)[0]
-        return dict(_Reader(z, root).load())
+        content = _Reader(z, root).load()
+        return content.tensors() if isinstance(content, Shell) else dict(content)

@@ -5,7 +5,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import server
 from engine import weights
 from engine.lewm import cem, gelu, sigreg
-from engine.worlds import PushT, TwoRoom, denormalize, normalize
+from engine.hjepa import horizons
+from engine.worlds import FourRoom, PushT, TwoRoom, denormalize, normalize
 
 # TwoRoom: the wall stops the agent, the door lets it through
 e = TwoRoom([90, 150])
@@ -17,6 +18,27 @@ for _ in range(10):
     e.step([1, 0])
 assert e.p[0] == 140
 assert (TwoRoom([60, 150]).frame()[150, 60] == [255, 0, 0]).all() and (e.frame()[150, 112] == 0).all()
+
+# a space built on the page: closed doors, obstacles, paths; the original class does not change
+W = FourRoom.built([None, 168, 56, 168], [[30, 60, 80, 70]])
+e = W([90, 56, 60, 180])
+for _ in range(20):
+    e.step([1, 0])
+assert e.p[0] == 103 and FourRoom.doors[0] == 56 and FourRoom.blocks == ()
+e = W([50, 40, 60, 180])
+for _ in range(30):
+    e.step([.1, 1])
+assert e.p[1] <= 56.5 and e.p[0] > 50, "stops at the obstacle and slides along it"
+assert W.reachable([50, 40], [170, 50]) and not FourRoom.built([None, 168, None, 168]).reachable([50, 40], [170, 50])
+assert (W([50, 40, 60, 180]).frame()[65, 50] == 0).all() and (W([50, 40, 60, 180]).frame()[180, 60] == [0, 114, 178]).all()
+assert W.free(*W([50, 65, 60, 180]).p), "never starts inside an obstacle"
+a, b = FourRoom([60, 60, 60, 180]), FourRoom([60, 60, 60, 180])
+for _ in range(60):
+    a.step([1, 0])
+    b.step([1, 0])
+assert a.state() == b.state(), "same scene, same adventures"
+h = horizons()  # the published schedule: 21 plans, the top level gives up last four times
+assert len(h) == 21 and h[0] == (2, 2, 6) and h[17:] == [(2, 2, 1), (2, 2, 1), (2, 1, 1), (1, 1, 1)]
 
 # Push-T: pushing moves the block, moving away from it does not
 s = [150., 265., 256., 250., 0., 0., 0.]
@@ -64,6 +86,28 @@ for name, w in server.WORLDS.items():
         d = server.analyze({**r, "state": list(s), "moves": []})
         assert math.dist(d["read_z"][0][:2], d["states"][0][:2]) < w.size * .04, ("readout", s, d["read_z"])
     assert server.analyze({**r, "moves": []})["err_step"] == []
+    if name != "pusht":
+        plan = {"doors": [80] if name == "tworooms" else [56, 168, 56, None], "blocks": [[40, 120, 80, 130]]}
+        there = server.familiar({"world": name, "layout": plan})
+        assert there["original"]["error"] < there["here"]["error"], "a new space is harder"
+        assert server.analyze({**r, "layout": plan})["frames"][0] != d["frames"][0]
+        steps = list(server.live({**r, "goals": [w.start[:2], w.goal[:2]]}))
+        ends = [x for x in steps if x.get("end")]
+        assert len(ends) == 2 and ends[0]["done"] and ends[0]["steps"] == 0, "the first goal is where it stands"
+        shut = {"doors": [None] * len(w.doors)}
+        assert [x for x in server.live({**r, "layout": shut, "goals": [[180, 60]]}) if x.get("end")][0]["blocked"]
+        for bad in ({"doors": []}, {"doors": plan["doors"], "blocks": [[0, 0, 0, "x"]]}, {"doors": plan["doors"], "blocks": [[14, 14, 210, 210]]}, 3):
+            try:
+                server.analyze({**r, "layout": bad})
+            except ValueError:
+                continue
+            raise AssertionError(bad)
+    if name == "fourroom":
+        levels = server.hierarchy({**r, "moves": [w.goal[:2]] * 8})
+        assert [len(x["guess"]) for x in levels["levels"]] == [8, 4, 2]
+        red, blue = ([sum(x["error"][i:i + 2]) for x in levels["levels"]] for i in (0, 2))
+        assert max(red) < 4 < 20 < blue[0] < blue[1] < blue[2], "the upper levels forget what cannot be controlled"
+        assert server.hierarchy({**r, "moves": []})["levels"][2]["guess"] == []
     normal = server.surprise({**r, "kind": "teleport", "step": 2})
     assert normal["odd"][1] > 3 * normal["normal"][1], "teleportation is a surprise"
     for f, extra in ((server.encoder, {}), (server.action, {"step": 1}), (server.latent, {"seed": 3}), (server.architecture, {})):
@@ -72,7 +116,7 @@ for name, w in server.WORLDS.items():
     assert len(grid) == 256 and min(x for x in grid if x is not None) >= 0
     *_, last = server.plan({**r, "rounds": 3, "samples": 60, "attempts": 1})
     assert last["end"]
-    for bad in ({"state": [1]}, {"state": [float("nan")] * len(w.start)}, {"moves": [[0, 0]] * 9}, {"world": "../x"}):
+    for bad in ({"state": [1]}, {"state": [float("nan")] * len(w.start)}, {"moves": [[0, 0]] * 13}, {"world": "../x"}):
         try:
             server.analyze({**r, **bad})
         except ValueError:
