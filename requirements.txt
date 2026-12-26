@@ -1,0 +1,3 @@
+numpy>=1.26
+pymunk>=7.0
+pygame-ce>=2.5

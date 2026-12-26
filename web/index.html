@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>JEPA Anatomy</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="status-bar">
+  <div class="mod"><span class="lbl" data-en="World">Mondo</span><select id="world" aria-label="Mondo" data-en-label="World"></select><span id="card"></span></div>
+  <div class="stat"><span class="lbl" data-en="Look at a picture">Guardare un'immagine</span><b id="r-enc">–</b></div>
+  <div class="stat"><span class="lbl" data-en="Imagine a move">Immaginare una mossa</span><b id="r-pred">–</b></div>
+  <button id="lang" lang="en" data-en="Italiano">English</button>
+</header>
+<main>
+  <nav id="tabs" role="tablist" aria-orientation="vertical"></nav>
+  <div class="workspace">
+    <div id="warning" class="warning" role="alert" hidden></div>
+    <div id="view" role="tabpanel"></div>
+  </div>
+  <aside id="stage" hidden>
+    <div class="header"><h3 id="stage-title"></h3>
+      <span class="seg" id="edit" role="group"><button data-e="start" data-en="Start">Partenza</button><button data-e="goal" data-en="Goal">Obiettivo</button></span></div>
+    <canvas id="scene" width="672" height="672" role="img" aria-label="La scena" data-en-label="The scene"></canvas>
+    <p class="note" id="hint"></p>
+    <label class="turn" id="turn" hidden><span data-en="Block angle">Angolo del blocco</span><input type="range" id="angle" min="0" max="359" step="1"></label>
+    <div id="controls">
+      <div class="row"><span class="note" data-en="Add a move:">Aggiungi una mossa:</span>
+        <button class="sq" data-d="-1,0" aria-label="Sinistra" data-en-label="Left">←</button><button class="sq" data-d="0,-1" aria-label="Su" data-en-label="Up">↑</button><button class="sq" data-d="0,1" aria-label="Giù" data-en-label="Down">↓</button><button class="sq" data-d="1,0" aria-label="Destra" data-en-label="Right">→</button></div>
+      <div class="film" id="film"></div>
+      <div class="row"><button id="undo" data-en="Remove last">Togli l'ultima</button><button id="reset" data-en="Start over">Ricomincia</button></div>
+    </div>
+    <div class="legend" id="scene-legend"></div>
+  </aside>
+</main>
+<div id="pop" class="pop" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>
