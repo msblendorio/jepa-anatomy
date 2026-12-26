@@ -9,7 +9,7 @@ const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).
 const LABEL = { 'agent x': tx('agente, orizzontale', 'agent, horizontal'), 'agent y': tx('agente, verticale', 'agent, vertical'), 'block x': tx('blocco, orizzontale', 'block, horizontal'), 'block y': tx('blocco, verticale', 'block, vertical'), 'distractor x': tx('disturbo, orizzontale', 'distractor, horizontal'), 'distractor y': tx('disturbo, verticale', 'distractor, vertical') };
 const NAMES = { pusht: tx('Push-T: spingere un blocco', 'Push-T: push a block'), tworooms: tx('TwoRoom: passare da una porta', 'TwoRoom: go through a door'), fourroom: tx('FourRoom: quattro stanze, tre livelli', 'FourRoom: four rooms, three levels') };
 
-const S = { tab: 'architecture', edit: 'start', step: 0, moves: [], layer: 11, head: 0, seed: 0, squeeze: 0, event: 'teleport', at: 2, what: 'agent', luck: 42, color: null, node: 'predictor',
+const S = { tab: 'architecture', edit: 'start', step: 0, moves: [], layer: 11, head: 0, seed: 0, squeeze: 0, push: 50, way: 90, before: false, event: 'teleport', at: 2, what: 'agent', luck: 42, color: null, node: 'predictor',
   plan: { rounds: 30, samples: 300, horizon: 5, attempts: 2 } };
 const DARK = matchMedia('(prefers-color-scheme:dark)');
 let view = 0; // changes at every redraw: late answers of an earlier view are dropped
@@ -133,7 +133,7 @@ function addMove(x, y) {
   cv.onpointerup = cv.onpointercancel = () => { if (drag) { drag = null; S.step = 0; refresh(); } };
 }
 $('#angle').onchange = e => { (goalMode() ? S.goal : S.start)[4] = e.target.value * Math.PI / 180; S.step = 0; refresh(); };
-$('#film').onclick = e => { const b = e.target.closest('button'); if (b) { S.step = +b.dataset.i; drawStage(); if (['encoder', 'action', 'prediction'].includes(S.tab)) draw(); } };
+$('#film').onclick = e => { const b = e.target.closest('button'); if (b) { S.step = +b.dataset.i; drawStage(); if (['encoder', 'action', 'prediction', 'whatif'].includes(S.tab)) draw(); } };
 $('#undo').onclick = () => { S.moves.pop(); refresh(); };
 $('#reset').onclick = () => { example(); refresh(); };
 $('#controls').addEventListener('click', e => {
@@ -180,13 +180,23 @@ function chart(el, xs, series, xLabel, yLabel) {
   svg.onpointermove = e => { const i = e.target.closest('.hit')?.dataset.i; if (i == null) return hideTip(); tip(e, `<b>${esc(xLabel)} ${xs[i]}</b>` + series.map(s => `<div><span><i style="--c:var(${s[1]})"></i>${s[0]}</span><span class="mono">${num(s[2][i], 2)}</span></div>`).join('')); };
   svg.onpointerleave = hideTip;
 }
+/** Energy map: d.grid has d.n × d.n values, null = not measured. The scale goes under the canvas. */
+function heat(cv, scale, d, note) {
+  const vals = d.grid.filter(x => x != null), lo = Math.min(...vals), hi = Math.max(...vals), q = cv.width / d.n, c = cv.getContext('2d');
+  const near = [94, 36, 20], far = [253, 236, 224], mid = [226, 120, 62], shade = t => t < .5 ? mix(near, mid, t * 2) : mix(mid, far, t * 2 - 1);
+  c.fillStyle = '#8a979d'; c.fillRect(0, 0, cv.width, cv.width);
+  d.grid.forEach((x, i) => { if (x == null) return; c.fillStyle = `rgb(${shade((x - lo) / (hi - lo || 1))})`; c.fillRect(i % d.n * q, Math.floor(i / d.n) * q, q + .5, q + .5); });
+  scale.innerHTML = `<div style="max-width:520px;height:10px;border-radius:3px;margin:8px 0 2px;background:linear-gradient(90deg,rgb(${near}),rgb(${mid}),rgb(${far}))"></div><div style="max-width:520px;display:flex;justify-content:space-between"><span>${note[0]}${num(lo, 0)}</span><span>${note[1]}${num(hi, 0)}</span></div>${note[2]}`;
+  cv.onpointermove = e => { const r = cv.getBoundingClientRect(), x = d.grid[Math.floor((e.clientY - r.top) / r.height * d.n) * d.n + Math.floor((e.clientX - r.left) / r.width * d.n)]; x == null ? hideTip() : tip(e, `${tx('energia', 'energy')} <b class="mono">${num(x, 0)}</b>`); };
+  cv.onpointerleave = hideTip;
+}
 const needMoves = () => S.moves.length ? '' : `<div class="warning">${tx('Aggiungi almeno una mossa: clicca sulla scena a destra.', 'Add at least one move: click on the scene on the right.')}</div>`;
 
 // ---- tabs ----
 
 const TABS = {
   architecture: tx('Architettura', 'Architecture'), encoder: tx('Dall\'immagine ai numeri', 'From picture to numbers'), action: tx('L\'azione', 'The action'), prediction: tx('La predizione', 'The prediction'),
-  latent: tx('Spazio latente', 'Latent space'), surprise: tx('Sorpresa', 'Surprise'), energy: tx('Energia', 'Energy'), plan: tx('Pianificazione', 'Planning'), hierarchy: tx('Gerarchia', 'Hierarchy'), build: tx('Costruisci', 'Build'),
+  latent: tx('Spazio latente', 'Latent space'), surprise: tx('Sorpresa', 'Surprise'), whatif: tx('E se…?', 'What if…?'), energy: tx('Energia', 'Energy'), plan: tx('Pianificazione', 'Planning'), hierarchy: tx('Gerarchia', 'Hierarchy'), build: tx('Costruisci', 'Build'),
 };
 const DRAW = {
   async architecture(v, ok) {
@@ -264,6 +274,12 @@ const DRAW = {
       <div>${stats([[gap(d.guess), tx('scarto medio dell\'arrivo immaginato', 'average gap of the imagined arrival')], [gap(d.read), tx('scarto se il modello vede l\'arrivo vero', 'gap if the model sees the true arrival')]])}
       <p class="note">${tx('In percentuale sulla larghezza della scena. Il secondo numero è il limite della nostra lettura: solo quello che lo supera è errore di immaginazione.', 'As a percentage of the scene width. The second number is the limit of our readout: only what exceeds it is an error of imagination.')}</p>
       <p class="note">${pusht() ? tx('In questo mondo il blocco non frena la pallina: è lei a spostarlo.', 'In this world the block does not slow the ball down: the ball moves the block.') : tx('Metti la pallina accanto al muro: le direzioni bloccate si accorciano sia nella realtà sia nell\'immaginazione.', 'Put the ball next to the wall: the blocked directions get shorter both in reality and in imagination.')}</p></div></div>
+      <h3>${tx('Quale mossa spiega quello che è successo?', 'Which move explains what happened?')}</h3>
+      <p>${tx(`La domanda al contrario. Il modello vede l'immagine prima e quella dopo la mossa ${t + 1}; per ogni mossa possibile misuriamo l'energia, cioè la distanza tra lo stato che predice e quello vero. Bassa: quella mossa spiega bene ciò che si vede.`, `The question in reverse. The model sees the picture before and after move ${t + 1}; for each possible move we measure the energy, the distance between the state it predicts and the true one. Low: that move explains well what you see.`)}</p>
+      <div class="two"><div><canvas class="sq-c" id="why" width="510" height="510" role="img" aria-label="${tx('Energia di ogni mossa possibile', 'Energy of each possible move')}"></canvas><div id="why-scale" class="note" style="max-width:420px"></div></div>
+      <div>${stats([[num(Math.hypot(...d.energy.done.map((x, i) => x - d.energy.best[i])) / d.energy.limit * 100, 0) + '%', tx('scarto tra la mossa fatta e quella con meno energia', 'gap between the move made and the one with the least energy')], ['×' + num(d.energy.median / Math.max(.01, Math.min(...d.energy.grid.filter(x => x != null))), 0), tx('energia di una mossa qualunque rispetto alla minima', 'energy of an ordinary move compared with the lowest')]])}
+      <p class="note">${tx('Lo scarto è in percentuale sulla mossa più lunga possibile. Le mosse provate vanno diritte per 5 passi; della tua si segna la media.', 'The gap is a percentage of the longest possible move. The moves tried go straight for 5 steps; yours is marked by its average.')}</p></div></div>
+      <div class="say">${tx('<b>Come leggerlo.</b> Il centro è stare fermi, il bordo è la mossa più lunga. Una valle stretta sulla tua mossa vuol dire che il modello ha legato azioni e conseguenze; una mappa piatta, che le ignora. Contro un muro la valle si allunga: mosse diverse portano allo stesso punto.', '<b>How to read it.</b> The center is standing still, the edge is the longest move. A narrow valley on your move means the model has linked actions and consequences; a flat map means it ignores them. Against a wall the valley stretches: different moves lead to the same place.')}</div>
       <h3>${tx(`Come entra la mossa ${t + 1}`, `How move ${t + 1} gets in`)}</h3>
       ${table([tx('passo', 'step'), 1, 2, 3, 4, 5], [[tx('orizzontale', 'horizontal'), ...d.moves.map(m => num(m[0], 2))], [tx('verticale', 'vertical'), ...d.moves.map(m => num(m[1], 2))]])}
       <p>${tx('I 5 passi, riportati alla scala usata in addestramento, diventano un vettore di 192 numeri:', 'The 5 steps, brought to the scale used in training, become a vector of 192 numbers:')}</p>${vec(tx('azione', 'action'), '--act', 'emb')}
@@ -275,6 +291,10 @@ const DRAW = {
       path(c, k, [d.at, r], css('--real'), [], 2, false); path(c, k, [r, d.guess[i]], css('--dream'), [3, 3], 1.5, false);
       [[r, '--real'], [d.guess[i], '--dream']].forEach(([p, col]) => { c.fillStyle = css(col); c.beginPath(); c.arc(p[0] * k, p[1] * k, 5, 0, 7); c.fill(); });
     }));
+    const why = $('#why'), W = d.energy, c = why.getContext('2d'), q = why.width / W.n, spot = p => p.map(x => ((x / W.limit + 1) / 2 * (W.n - 1) + .5) * q);
+    heat(why, $('#why-scale'), W, [tx('spiega bene: ', 'explains well: '), tx('non spiega: ', 'does not: '), tx('Cerchio: la mossa fatta. Croce: quella con meno energia.', 'Circle: the move made. Cross: the one with the least energy.')]);
+    const [x, y] = spot(W.done), [u, w] = spot(W.best);
+    [['#fff', 7], [css('--act'), 3.5]].forEach(([color, width]) => { c.strokeStyle = color; c.lineWidth = width; c.beginPath(); c.arc(x, y, 17, 0, 7); c.moveTo(u - 8, w - 8); c.lineTo(u + 8, w + 8); c.moveTo(u + 8, w - 8); c.lineTo(u - 8, w + 8); c.stroke(); });
     strip($('#emb'), d.embedding, Math.max(...d.embedding.map(Math.abs)) * .7);
   },
 
@@ -308,9 +328,10 @@ const DRAW = {
       <p>${tx('Prende direzioni a caso, guarda come si distribuiscono gli stati lungo ciascuna e li spinge verso una campana. In addestramento ne usa 1.024; qui ne vedi tre.', 'It takes random directions, looks at how the states spread along each one and pushes them towards a bell curve. In training it uses 1,024; here you see three.')}</p>
       <div class="two" id="bells"></div><div class="row"><button id="again">${tx('Altre direzioni', 'Other directions')}</button></div>
       <h3>${tx('Prova a farlo collassare', 'Try to make it collapse')}</h3>
-      <p>${tx('Schiaccia tutti gli stati verso lo stesso punto. L\'errore di predizione scende fino a zero: da solo premierebbe un modello che non distingue più nulla. SIGReg invece sale.', 'Squeeze all states towards the same point. The prediction error drops to zero: on its own it would reward a model that can no longer tell anything apart. SIGReg goes up instead.')}</p>
+      <div class="row"><span class="seg" id="where"><button data-b="" aria-pressed="${!S.before}">${tx('schiaccia gli stati', 'squeeze the states')}</button><button data-b="1" aria-pressed="${S.before}">${tx('schiaccia prima della BatchNorm', 'squeeze before BatchNorm')}</button></span></div>
+      <p>${S.before ? tx('Tra l\'encoder e lo stato c\'è il projector, che contiene una BatchNorm. In addestramento lavora come un volume automatico: se l\'encoder si affievolisce, lei rialza il segnale. Qui schiacciamo ciò che esce dall\'encoder e guardiamo che cosa vede SIGReg, che controlla solo alla fine.', 'Between the encoder and the state sits the projector, which contains a BatchNorm. In training it works like an automatic volume knob: if the encoder fades, it turns the signal back up. Here we squeeze what leaves the encoder and look at what SIGReg sees, since it only checks at the end.') : tx('Schiaccia tutti gli stati verso lo stesso punto. L\'errore di predizione scende fino a zero: da solo premierebbe un modello che non distingue più nulla. SIGReg invece sale.', 'Squeeze all states towards the same point. The prediction error drops to zero: on its own it would reward a model that can no longer tell anything apart. SIGReg goes up instead.')}</p>
       <label class="turn" style="max-width:520px"><span>${tx('Schiacciamento', 'Squeeze')} <b class="mono" id="sq"></b></span><input type="range" id="squeeze" min="0" max="20" value="${S.squeeze}"></label><div id="col"></div>
-      <p class="note">${tx(`Totale = errore medio per numero + ${num(d.lambda, 2)} × SIGReg, come in addestramento. Con una campana perfetta SIGReg varrebbe circa ${num(d.ideal)}; qui parte da ${num(d.collapse[0][2])} perché le nostre scene casuali non sono distribuite come i dati di addestramento.`, `Total = average error per number + ${num(d.lambda, 2)} × SIGReg, as in training. With a perfect bell curve SIGReg would be about ${num(d.ideal)}; here it starts at ${num(d.collapse[0][2])} because our random scenes are not distributed like the training data.`)}</p>`;
+      <p class="note">${S.before ? tx('SIGReg resta tranquillo quasi fino in fondo, anche se nell\'encoder le differenze tra le scene stanno sparendo: è un collasso nascosto. È una simulazione, questo modello non è collassato. SIGReg qui parte da un valore diverso perché la BatchNorm usa le medie di queste 128 scene, come in addestramento, e non quelle salvate.', 'SIGReg stays calm almost to the end, even though the differences between scenes are vanishing inside the encoder: a hidden collapse. It is a simulation, this model has not collapsed. SIGReg starts from a different value here because BatchNorm uses the averages of these 128 scenes, as in training, and not the saved ones.') : tx(`Totale = errore medio per numero + ${num(d.lambda, 2)} × SIGReg, come in addestramento. Con una campana perfetta SIGReg varrebbe circa ${num(d.ideal)}; qui parte da ${num(d.collapse[0][2])} perché le nostre scene casuali non sono distribuite come i dati di addestramento.`, `Total = average error per number + ${num(d.lambda, 2)} × SIGReg, as in training. With a perfect bell curve SIGReg would be about ${num(d.ideal)}; here it starts at ${num(d.collapse[0][2])} because our random scenes are not distributed like the training data.`)}</p>`;
     const cv = $('#map'), all = [...d.map, ...d.path, ...d.dream], lim = [0, 1].map(j => [Math.min(...all.map(p => p[j])), Math.max(...all.map(p => p[j]))]);
     const at = p => [30 + (p[0] - lim[0][0]) / (lim[0][1] - lim[0][0]) * (cv.width - 60), 30 + (p[1] - lim[1][0]) / (lim[1][1] - lim[1][0]) * (cv.height - 60)];
     const paint = () => {
@@ -327,7 +348,9 @@ const DRAW = {
         <polyline style="--c:var(--err)" points="${Array.from({ length: 51 }, (_, i) => { const x = -3.125 + i * .125; return `${10 + i * 5},${h(Math.exp(-x * x / 2) / 2.5066)}`; }).join(' ')}"/><text x="135" y="126" text-anchor="middle">0</text></svg><figcaption class="note">${tx('distanza dalla campana: ', 'distance from the bell: ')}<b>${num(d.normality[j], 1)}</b></figcaption></figure>`;
     }).join('');
     $('#again').onclick = () => { S.seed++; draw(); };
-    const squeeze = () => { const [k, e, s] = d.collapse[S.squeeze]; $('#sq').textContent = num(k * 100, 0) + '%'; $('#col').innerHTML = stats([[num(e, 3), tx('errore di predizione', 'prediction error')], [num(s), 'SIGReg'], [e == null ? '–' : num(e + d.lambda * s, 2), tx('totale da ridurre', 'total to reduce')]]); };
+    $('#where').onclick = e => { const b = e.target.closest('button'); if (b) { S.before = !!b.dataset.b; draw(); } };
+    const squeeze = () => { if (S.before) { const [k, s, left] = d.hidden[S.squeeze]; $('#sq').textContent = num(k * 100, 0) + '%'; $('#col').innerHTML = stats([[num(100 - k * 100, 0) + '%', tx('differenze rimaste all\'uscita dell\'encoder', 'differences left as they leave the encoder')], [num(left * 100, 0) + '%', tx('differenze rimaste dopo il projector', 'differences left after the projector')], [num(s), 'SIGReg']]); return; }
+      const [k, e, s] = d.collapse[S.squeeze]; $('#sq').textContent = num(k * 100, 0) + '%'; $('#col').innerHTML = stats([[num(e, 3), tx('errore di predizione', 'prediction error')], [num(s), 'SIGReg'], [e == null ? '–' : num(e + d.lambda * s, 2), tx('totale da ridurre', 'total to reduce')]]); };
     squeeze(); $('#squeeze').oninput = e => { S.squeeze = +e.target.value; squeeze(); };
   },
 
@@ -348,6 +371,42 @@ const DRAW = {
     $('#ev').onchange = e => { S.event = e.target.value; draw(); }; $('#when').onchange = e => { S.at = +e.target.value; draw(); };
   },
 
+  async whatif(v, ok) {
+    const head = `<h2>${tx('E se avessi fatto un\'altra mossa?', 'What if you had made another move?')}</h2>
+      <p>${tx('Una corrente che il modello non conosce spinge la pallina. Dopo una sola mossa il modello vede dove è finita davvero: ciò che non aveva previsto, il residuo, è la traccia della corrente. Lo sommiamo alla predizione di ogni altra mossa, senza riaddestrare nulla.', 'A current the model knows nothing about pushes the ball. After a single move the model sees where it really ended up: what it had not foreseen, the residual, is the trace of the current. We add it to the prediction of every other move, without any training.')}</p>`;
+    if (!S.moves.length) { v.innerHTML = head + needMoves(); return; }
+    const t = Math.min(S.step, S.moves.length - 1), d = await api('whatif', request({ step: t, push: S.push, way: S.way })); if (!ok()) return;
+    const others = [...d.real.keys()].slice(1), mean = L => L.reduce((a, b) => a + b, 0) / L.length, gap = L => num(mean(others.map(i => Math.hypot(d.real[i][0] - L[i][0], d.real[i][1] - L[i][1]))) / S.world.size * 100) + '%';
+    const turn = [...Array(9).keys()], by = L => turn.map(i => (L[i] + L[(16 - i) % 16]) / 2), focus = document.activeElement?.id;
+    v.innerHTML = `${head}<div class="knobs" style="max-width:520px"><label>${tx('Forza della corrente', 'Strength of the current')} <b id="push-v">${S.push}%</b><input type="range" id="push" min="0" max="100" step="10" value="${S.push}"></label><label>${tx('Direzione', 'Direction')} <b id="way-v">${S.way}°</b><input type="range" id="way" min="0" max="345" step="15" value="${S.way}"></label></div>
+      <div class="two"><div><canvas class="sq-c" id="fan" width="560" height="560" role="img" aria-label="${tx('Arrivi reali e predetti delle 16 mosse', 'Real and predicted arrivals of the 16 moves')}"></canvas>
+      <div class="legend">${legend([['--act', tx('mossa fatta', 'move made')], ['--real', tx('dove arriverebbe davvero', 'where it would really end up')], ['--muted', tx('solo predizione', 'prediction only'), 1], ['--dream', tx('predizione + residuo', 'prediction + residual')]])}</div></div>
+      <div>${stats([[gap(d.plain), tx('scarto medio, solo predizione', 'average gap, prediction only')], [gap(d.fixed), tx('scarto medio con il residuo', 'average gap with the residual')], [others.filter(i => d.err_fixed[i] < d.err_plain[i]).length + '/15', tx('mosse in cui il residuo avvicina allo stato vero', 'moves where the residual gets closer to the true state')]])}
+      <p class="note">${tx(`L'ingrandimento mostra la zona intorno alla pallina; la freccia bianca è la corrente. Le 15 alternative partono dalla direzione della mossa ${t + 1}, tutte al 60% della forza. Gli scarti sono in percentuale sulla larghezza della scena e comprendono l'errore della nostra lettura.`, `The close-up shows the area around the ball; the white arrow is the current. The 15 alternatives start from the direction of move ${t + 1}, all at 60% strength. Gaps are a percentage of the scene width and include the error of our readout.`)}</p></div></div>
+      <h3>${tx('Fin dove vale il residuo', 'How far the residual holds')}</h3><div id="c"></div>
+      <div class="say">${pusht() ? tx('<b>Come leggerlo.</b> Lontano dal blocco il residuo di solito aiuta. Se invece la mossa fatta urta il blocco, come nell\'esempio iniziale, il residuo contiene anche la spinta data al blocco, che nelle altre mosse non c\'è: sommarlo spesso peggiora le cose. Allontana un po\' la pallina dal blocco e confronta: oltre un terzo della scena, però, la nostra lettura delle posizioni non è più affidabile, e conta solo il grafico.', '<b>How to read it.</b> Away from the block the residual usually helps. But if the move made hits the block, as in the starting example, the residual also contains the push given to the block, which the other moves lack: adding it often makes things worse. Drag the ball a little away from the block and compare: beyond a third of the scene, though, our readout of the positions is no longer reliable, and only the chart counts.')
+        : fourroom() ? tx('<b>Come leggerlo.</b> Qui di solito il residuo aiuta quasi in ogni direzione, di più per le mosse simili a quella fatta. Contro un muro può smettere di valere: la corrente non sposta più la pallina allo stesso modo.', '<b>How to read it.</b> Here the residual usually helps in almost every direction, more for moves similar to the one made. Against a wall it can stop working: the current no longer shifts the ball in the same way.')
+        : tx('<b>Come leggerlo.</b> In questo mondo il trucco di solito fallisce, anche lontano dai muri. Sommare il residuo funziona solo se la stessa spinta lascia la stessa traccia nello stato ovunque; qui la traccia cambia già a poca distanza. Prova FourRoom per vedere il caso opposto.', '<b>How to read it.</b> In this world the trick usually fails, even far from the walls. Adding the residual works only if the same push leaves the same trace in the state everywhere; here the trace changes within a short distance. Try FourRoom for the opposite case.')}</div>
+      <p class="note">${tx('Metodo: "Counterfactual World Models" (arXiv:2611.24778). Con 0° il residuo azzera l\'errore per costruzione: è la mossa già vista.', 'Method: "Counterfactual World Models" (arXiv:2611.24778). At 0° the residual cancels the error by construction: it is the move already seen.')}</p>`;
+    chart($('#c'), turn.map(i => num(i * 22.5, i % 2 ? 1 : 0) + '°'), [[tx('solo predizione', 'prediction only'), '--muted', by(d.err_plain), 1], [tx('predizione + residuo', 'prediction + residual'), '--dream', by(d.err_fixed)]], tx('angolo rispetto alla mossa fatta', 'angle from the move made'), tx('distanza dallo stato vero (0 = perfetto)', 'distance from the true state (0 = perfect)'));
+    const cv = $('#fan'), c = cv.getContext('2d'), far = Math.max(...[...d.real, ...d.plain, ...d.fixed].map(p => Math.max(Math.abs(p[0] - d.at[0]), Math.abs(p[1] - d.at[1])))) * 1.25, k = cv.width / far / 2, at = p => [(p[0] - d.at[0] + far) * k, (p[1] - d.at[1] + far) * k];
+    const pic = await image(d.frame); if (!ok()) return;
+    const u = pic.width / S.world.size; c.fillStyle = '#fff'; c.fillRect(0, 0, cv.width, cv.width);
+    c.globalAlpha = .35; c.drawImage(pic, (d.at[0] - far) * u, (d.at[1] - far) * u, 2 * far * u, 2 * far * u, 0, 0, cv.width, cv.width); c.globalAlpha = 1;
+    d.real.forEach((r, i) => {
+      path(c, 1, [at(d.at), at(r)], css(i ? '--real' : '--act'), [], i ? 1.5 : 4, false);
+      path(c, 1, [at(r), at(d.plain[i])], css('--muted'), [3, 3], 1.5, false); path(c, 1, [at(r), at(d.fixed[i])], css('--dream'), [], 1.5, false);
+      [[r, i ? '--real' : '--act', 6], [d.plain[i], '--muted', 4], [d.fixed[i], '--dream', 5]].forEach(([p, color, size]) => { c.fillStyle = css(color); c.beginPath(); c.arc(...at(p), size, 0, 7); c.fill(); });
+    });
+    if (S.push) { // the current, in a corner
+      const w = S.way * Math.PI / 180, l = 14 + S.push * .2, tipAt = [48 + Math.cos(w) * l, 48 + Math.sin(w) * l], wing = a => [tipAt[0] - Math.cos(w + a) * 11, tipAt[1] - Math.sin(w + a) * 11];
+      c.fillStyle = '#24566a'; c.beginPath(); c.arc(48, 48, 42, 0, 7); c.fill();
+      path(c, 1, [[48 - Math.cos(w) * l, 48 - Math.sin(w) * l], tipAt], '#fff', [], 4, false); path(c, 1, [wing(.6), tipAt, wing(-.6)], '#fff', [], 4, false);
+    }
+    [['push', '%'], ['way', '°']].forEach(([id, unit]) => { const x = $('#' + id); x.oninput = () => { $(`#${id}-v`).textContent = x.value + unit; }; x.onchange = () => { S[id] = +x.value; draw(); }; });
+    if (['push', 'way'].includes(focus)) $('#' + focus).focus();
+  },
+
   async energy(v, ok) {
     const two = pusht() || fourroom(); if (!two) S.what = 'agent';
     const what = S.what === 'block' ? fourroom() ? tx('la pallina blu', 'the blue ball') : tx('il blocco', 'the block') : tx('la pallina', 'the ball');
@@ -358,14 +417,9 @@ const DRAW = {
       <div class="say">${pusht() ? tx('<b>Che cosa osservare.</b> Sposta il blocco: se una valle scende verso l\'obiettivo, basta seguirla. Dove la mappa è piatta, il modello sa che l\'obiettivo è lontano ma non da che parte andare.', '<b>What to look for.</b> Move the block: if a valley slopes down to the goal, following it is enough. Where the map is flat, the model knows the goal is far but not which way to go.') : tx('<b>Che cosa osservare.</b> In questo mondo la valle è un pozzo stretto: quasi ovunque l\'obiettivo sembra ugualmente lontano. Chi non ci passa sopra con l\'immaginazione non sa da che parte andare. Prova un obiettivo lontano nella scheda Pianificazione.', '<b>What to look for.</b> In this world the valley is a narrow well: almost everywhere the goal looks equally far. Unless imagination happens to cross it, there is no hint of which way to go. Try a faraway goal in the Planning tab.')}</div>`;
     if (two) $('#what').onclick = e => { const b = e.target.closest('button'); if (b) { S.what = b.dataset.w; draw(); } };
     const d = await api('energy', request({ what: S.what })); if (!ok()) return;
-    const vals = d.grid.filter(x => x != null), lo = Math.min(...vals), hi = Math.max(...vals), cv = $('#heat'), q = cv.width / d.n;
-    const near = [94, 36, 20], far = [253, 236, 224], mid = [226, 120, 62], shade = t => t < .5 ? mix(near, mid, t * 2) : mix(mid, far, t * 2 - 1);
-    const c = cv.getContext('2d'); c.fillStyle = '#8a979d'; c.fillRect(0, 0, cv.width, cv.width);
-    d.grid.forEach((x, i) => { if (x == null) return; c.fillStyle = `rgb(${shade((x - lo) / (hi - lo))})`; c.fillRect(i % d.n * q, Math.floor(i / d.n) * q, q + .5, q + .5); });
-    const k = cv.width / S.world.size; outline(c, k, S.goal, '#fff', []); outline(c, k, S.goal, css('--goal'), [6, 4]);
-    $('#scale').innerHTML = `<div style="max-width:520px;height:10px;border-radius:3px;margin:8px 0 2px;background:linear-gradient(90deg,rgb(${near}),rgb(${mid}),rgb(${far}))"></div><div style="max-width:520px;display:flex;justify-content:space-between"><span>${tx('vicino: ', 'near: ')}${num(lo, 0)}</span><span>${tx('lontano: ', 'far: ')}${num(hi, 0)}</span></div>${tx('Contorno verde: l\'obiettivo.', 'Green outline: the goal.')} ${tx('Grigio: fuori portata.', 'Gray: out of reach.')}`;
-    cv.onpointermove = e => { const r = cv.getBoundingClientRect(), x = d.grid[Math.floor((e.clientY - r.top) / r.height * d.n) * d.n + Math.floor((e.clientX - r.left) / r.width * d.n)]; x == null ? hideTip() : tip(e, `${tx('energia', 'energy')} <b class="mono">${num(x, 0)}</b>`); };
-    cv.onpointerleave = hideTip;
+    const cv = $('#heat'), c = cv.getContext('2d'), k = cv.width / S.world.size;
+    heat(cv, $('#scale'), d, [tx('vicino: ', 'near: '), tx('lontano: ', 'far: '), tx('Contorno verde: l\'obiettivo. Grigio: fuori portata.', 'Green outline: the goal. Gray: out of reach.')]);
+    outline(c, k, S.goal, '#fff', []); outline(c, k, S.goal, css('--goal'), [6, 4]);
   },
 
   async plan(v) {

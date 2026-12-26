@@ -32,10 +32,11 @@ The first start installs three libraries. Then the app window opens; if it does 
 |---|---|
 | Architecture | What are the pieces, and why does a JEPA not draw the future? |
 | From picture to numbers | Where does the encoder look, and what is inside the 192 numbers? |
-| The action | Does the model know what each action does? |
+| The action | Does the model know what each action does? Which move explains what happened? |
 | The prediction | How far does imagination drift from reality? |
-| Latent space | Are similar scenes close together? What does SIGReg prevent? |
+| Latent space | Are similar scenes close together? What does SIGReg prevent, and what can escape it? |
 | Surprise | Does the model notice a teleporting object? |
+| What if…? | A hidden current pushes the ball: can one observed move correct the predictions of the others? |
 | Energy | How far is the goal, according to the model? |
 | Planning | Can it reach a goal by imagining hundreds of futures? |
 | Hierarchy (FourRoom) | What do the upper levels foresee, and what do they forget? |

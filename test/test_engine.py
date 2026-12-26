@@ -112,6 +112,16 @@ for name, w in server.WORLDS.items():
     assert normal["odd"][1] > 3 * normal["normal"][1], "teleportation is a surprise"
     for f, extra in ((server.encoder, {}), (server.action, {"step": 1}), (server.latent, {"seed": 3}), (server.architecture, {})):
         f({**r, **extra})
+    why = server.action({**r, "step": 0})["energy"]
+    assert math.dist(why["done"], why["best"]) < .3 * why["limit"] and why["median"] > 3, "the move made explains the next picture"
+    d = server.whatif({**r, "push": 0})
+    assert len(d["real"]) == 16 and d["err_fixed"][0] < 1e-3 and server.whatif(r)["real"] != d["real"], "the move made is known"
+    if name == "fourroom":
+        d = server.whatif({**r, "step": 0, "push": 100})
+        assert sum(d["err_fixed"][1:]) < .7 * sum(d["err_plain"][1:]), "the residual carries the current to the other moves"
+    hidden = server.latent(r)["hidden"]
+    assert hidden[18][1] < 2 * hidden[0][1] and hidden[18][2] > .9, "BatchNorm hides an encoder squeezed by 90%"
+    assert hidden[20][1] > 10 * hidden[0][1], "but not a complete collapse"
     grid = server.energy(r)["grid"]
     assert len(grid) == 256 and min(x for x in grid if x is not None) >= 0
     *_, last = server.plan({**r, "rounds": 3, "samples": 60, "attempts": 1})

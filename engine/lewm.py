@@ -61,19 +61,22 @@ class LeWM:
         y = (x.reshape(-1, x.shape[-1]) @ self.w[name + ".weight"].T).reshape(*x.shape[:-1], len(self.w[name + ".weight"]))
         return y + self.w[name + ".bias"] if name + ".bias" in self.w else y
 
-    def mlp_bn(self, name, x):
-        """Projector: linear, BatchNorm with the statistics saved in training, GELU, linear."""
+    def mlp_bn(self, name, x, training=False):
+        """Projector: linear, BatchNorm, GELU, linear. BatchNorm uses the statistics saved in training or,
+        as it does during training, those of the batch x itself."""
         h = self.linear(f"{name}.net.0", x)
         bn = f"{name}.net.1."
-        h = (h - self.w[bn + "running_mean"]) / np.sqrt(self.w[bn + "running_var"] + np.float32(1e-5))
+        mean, var = (h.mean(0), h.var(0)) if training else (self.w[bn + "running_mean"], self.w[bn + "running_var"])
+        h = (h - mean) / np.sqrt(var + np.float32(1e-5))
         return self.linear(f"{name}.net.3", gelu(h * self.w[bn + "weight"] + self.w[bn + "bias"]))
 
     # ---- encoder: a Vision Transformer (ViT-Tiny) ----
 
-    def encode(self, frames, trace=None):
-        """frames (B,224,224,3) uint8 -> z (B,192). trace: list that receives the attention of each layer."""
+    def encode(self, frames, trace=None, project=True):
+        """frames (B,224,224,3) uint8 -> z (B,192). trace: list that receives the attention of each layer.
+        project=False stops before the projector."""
         if len(frames) > 16:  # small batches: less memory, same speed
-            return np.concatenate(list(POOL.map(lambda i: self.encode(frames[i:i + 16]), range(0, len(frames), 16))))
+            return np.concatenate(list(POOL.map(lambda i: self.encode(frames[i:i + 16], project=project), range(0, len(frames), 16))))
         w, p = self.w, self.patch
         x = (frames.astype(np.float32) / 255 - MEAN) / STD
         B, side = len(x), x.shape[1] // p
@@ -92,7 +95,7 @@ class LeWM:
             h = norm(x, 1e-12, w[n + "layernorm_after.weight"], w[n + "layernorm_after.bias"])
             x = x + self.linear(n + "output.dense", gelu(self.linear(n + "intermediate.dense", h)))
         cls = norm(x[:, 0], 1e-12, w["encoder.layernorm.weight"], w["encoder.layernorm.bias"])
-        return self.mlp_bn("projector", cls)
+        return self.mlp_bn("projector", cls) if project else cls
 
     # ---- predictor: a small causal transformer, steered by the actions ----
 

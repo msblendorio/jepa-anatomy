@@ -25,6 +25,7 @@ from engine.worlds import BLOCK, WORLDS, denormalize, normalize, pygame
 PORT = int(os.environ.get("PORT", 8430))
 WEB = Path(__file__).parent / "web"
 MAX_MOVES = 12
+BATCH = 128  # the batch size used in training
 LAMBDA = {"fourroom": 0.18}  # weight of SIGReg in the published training configurations; 0.09 in LeWM
 LANG = ContextVar("lang", default="it")
 
@@ -78,6 +79,17 @@ class Lab:
     def levels(self):
         """For each level of H-JEPA: its readout and its average error."""
         return [self.readout.above(self.model, n) for n in (1, 2, 3)]
+
+    @cached_property
+    def hidden_collapse(self):
+        """The encoder fades out before the projector: squeeze, what SIGReg says after it, differences left after it.
+        BatchNorm works as in training, on the batch: it turns the volume back up."""
+        x = self.model.encode(np.array([self.world(s).frame() for s in self.readout.states[:BATCH]]), project=False)
+        out = []
+        for k in np.linspace(0, 1, 21):
+            z = self.model.mlp_bn("projector", x.mean(0) + (x - x.mean(0)) * np.float32(1 - k), training=True)
+            out.append([float(k), sigreg(z), float(np.sqrt(z.var(0).sum()))])
+        return [[k, s, spread / out[0][2]] for k, s, spread in out]
 
 
 def layout(world, x):
@@ -173,7 +185,8 @@ def encoder(r):
 
 
 def action(r):
-    """What the action does: the same past, sixteen different directions."""
+    """What the action does: the same past, sixteen different directions. Then the opposite question:
+    knowing the picture that came next, which move explains it? Energy = distance between predicted and true state."""
     lab = Lab.of(r)
     state, points = scene(lab, r)
     if not points:
@@ -181,6 +194,7 @@ def action(r):
     t = integer(r, "step", 0, 0, len(points) - 1)
     states, frames, moves = simulate(lab, state, points)
     m, H = lab.model, lab.model.history
+    after = m.encode(frames[t + 1][None])[0]
     z, a, past = m.encode(frames[:t + 1]), normalize(lab.world, moves), slice(max(0, t + 1 - H), t + 1)
     force = .2 if lab.world.name == "pusht" else 1.0
     angles = np.arange(16) * math.pi / 8
@@ -198,6 +212,15 @@ def action(r):
     acts = np.repeat(a[None, past], len(tries), 0)
     acts[:, -1] = normalize(lab.world, np.repeat(tries[:, None], BLOCK, 1))
     guess = m.predict(np.repeat(z[None, past], len(tries), 0), m.embed_action(acts))[:, -1]
+    n, limit = 17, .35 if lab.world.name == "pusht" else 1.0  # the longest move of a click
+    ticks = np.linspace(-limit, limit, n)
+    every = np.array([[x, y] for y in ticks for x in ticks], np.float32)
+    inside = np.flatnonzero(np.linalg.norm(every, axis=1) <= limit * 1.001)
+    acts = np.repeat(a[None, past], len(inside), 0)
+    acts[:, -1] = normalize(lab.world, np.repeat(every[inside, None], BLOCK, 1))
+    costs, grid = distance(m.predict(np.repeat(z[None, past], len(inside), 0), m.embed_action(acts))[:, -1], after), [None] * (n * n)
+    for i, x in zip(inside, costs):
+        grid[i] = round(float(x), 2)
     trace = []
     c = m.embed_action(a[None, past])
     m.predict(z[None, past], c, trace)
@@ -205,7 +228,43 @@ def action(r):
     return {"at": rounded(states[t]), "frame": png(frames[t]), "real": rounded(real), "guess": rounded(lab.readout(guess)),
             "read": rounded(lab.readout(m.encode(np.array(seen)))),
             "moves": rounded(moves[t]), "inputs": rounded(a[t], 3), "embedding": rounded(c[0, -1], 3),
-            "layers": [{"att": size(x["att"]), "mlp": size(x["mlp"]), "attention": rounded(x["attention"][0, :, -1])} for x in trace]}
+            "layers": [{"att": size(x["att"]), "mlp": size(x["mlp"]), "attention": rounded(x["attention"][0, :, -1])} for x in trace],
+            "energy": {"n": n, "limit": limit, "grid": grid, "done": rounded(moves[t].mean(0)), "best": rounded(every[inside[costs.argmin()]]), "median": float(np.median(costs))}}
+
+
+def whatif(r):
+    """A hidden current pushes the agent. Seeing where one move ended up, where would the others have ended up?
+    Residual reuse (Counterfactual World Models, arXiv:2611.24778): what the model got wrong about the move made
+    is added to its prediction for each other move."""
+    lab = Lab.of(r)
+    state, points = scene(lab, r)
+    if not points:
+        raise ValueError(tx("Aggiungi almeno una mossa sulla scena.", "Add at least one move on the scene."))
+    t, push, way = integer(r, "step", 0, 0, len(points) - 1), integer(r, "push", 50, 0, 100), math.radians(integer(r, "way", 90, 0, 359))
+    states, frames, moves = simulate(lab, state, points)
+    m, H = lab.model, lab.model.history
+    z, a, past = m.encode(frames[:t + 1]), normalize(lab.world, moves), slice(max(0, t + 1 - H), t + 1)
+    # moves at 60% and current up to 40% of the longest move: together they never exceed what the world allows
+    top, (x, y) = .35 if lab.world.name == "pusht" else 1.0, moves[t].mean(0)
+    angles = math.atan2(y, x) + np.arange(16) * math.pi / 8  # the first is the move made
+    tries = np.stack([np.cos(angles), np.sin(angles)], 1).astype(np.float32) * .6 * top
+    current = np.array([math.cos(way), math.sin(way)], np.float32) * .4 * top * push / 100
+    real, seen = [], []
+    for d in tries:
+        e = lab.world(state)
+        for x in moves[:t].reshape(-1, 2):
+            e.step(x)
+        for _ in range(BLOCK):
+            e.step(d + current)
+        real.append(e.state())
+        seen.append(e.frame())
+    after = m.encode(np.array(seen))
+    acts = np.repeat(a[None, past], len(tries), 0)
+    acts[:, -1] = normalize(lab.world, np.repeat(tries[:, None], BLOCK, 1))
+    plain = m.predict(np.repeat(z[None, past], len(tries), 0), m.embed_action(acts))[:, -1]
+    fixed = plain + (after[0] - plain[0])
+    return {"at": rounded(states[t]), "frame": png(frames[t]), "real": rounded(real), "plain": rounded(lab.readout(plain)), "fixed": rounded(lab.readout(fixed)),
+            "err_plain": rounded(distance(plain, after)), "err_fixed": rounded(distance(fixed, after))}
 
 
 def latent(r):
@@ -222,14 +281,14 @@ def latent(r):
     seed = integer(r, "seed", 0, 0, 10 ** 6)
     ways = np.random.default_rng(seed).standard_normal((lab.model.dim, 3)).astype(np.float32)
     ways /= np.linalg.norm(ways, axis=0)
-    batch = s[:128]  # the batch size used in training
+    batch = s[:BATCH]
     error = float(((one_step(lab, z, a) - z[1:]) ** 2).mean()) if len(a) else None
     collapse = []
     for k in np.linspace(0, 1, 21):
         collapse.append([float(k), None if error is None else error * (1 - k) ** 2, sigreg(batch * np.float32(1 - k))])
     ideal = np.random.default_rng(1).standard_normal(batch.shape).astype(np.float32)
     return {"map": on_map(s), "states": rounded(lab.readout.states[:len(s)], 2), "path": on_map(z), "dream": on_map(dream),
-            "share": rounded(sv ** 2 / (sv ** 2).sum()), "collapse": collapse, "ideal": sigreg(ideal), "lambda": LAMBDA.get(lab.world.name, .09),
+            "share": rounded(sv ** 2 / (sv ** 2).sum()), "collapse": collapse, "hidden": lab.hidden_collapse, "ideal": sigreg(ideal), "lambda": LAMBDA.get(lab.world.name, .09),
             "projections": rounded((s @ ways).T, 3), "normality": rounded(epps_pulley(batch @ ways), 3),
             "n": len(s)}
 
@@ -439,7 +498,7 @@ def download(r):
         yield {"done": done}
 
 
-ACTIONS = {f.__name__: f for f in (analyze, encoder, action, latent, surprise, energy, architecture, hierarchy, familiar)}
+ACTIONS = {f.__name__: f for f in (analyze, encoder, action, whatif, latent, surprise, energy, architecture, hierarchy, familiar)}
 STREAMS = {"plan": plan, "live": live, "download": download}
 
 

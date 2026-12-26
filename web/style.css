@@ -24,7 +24,7 @@ nav .route button:first-of-type::before{top:50%}nav .route button:last-of-type::
 nav button::after{content:"";position:absolute;left:1px;top:calc(50% - 5px);width:10px;height:10px;border-radius:50%;background:var(--bg);border:2px solid var(--tint)}
 nav button[aria-selected=true]::after{background:var(--tint);box-shadow:0 0 0 3px color-mix(in srgb,var(--tint) 28%,transparent)}
 :root{--tint:var(--accent)}
-[data-s=encoder]{--tint:var(--img)}[data-s=action]{--tint:var(--act)}[data-s=prediction],[data-s=latent]{--tint:var(--dream)}[data-s=surprise],[data-s=energy]{--tint:var(--err)}[data-s=plan],[data-s=build]{--tint:var(--goal)}[data-s=hierarchy]{--tint:var(--dream)}
+[data-s=encoder]{--tint:var(--img)}[data-s=action]{--tint:var(--act)}[data-s=prediction],[data-s=latent]{--tint:var(--dream)}[data-s=surprise],[data-s=whatif],[data-s=energy]{--tint:var(--err)}[data-s=plan],[data-s=build]{--tint:var(--goal)}[data-s=hierarchy]{--tint:var(--dream)}
 main:has(#stage[hidden]){grid-template-columns:206px minmax(0,1fr)}
 #view h2{border-left:6px solid var(--tint);padding-left:12px}
 h2{font-size:24px;line-height:1.2;letter-spacing:-.01em;margin:0 0 8px;text-wrap:balance}h3{font-size:16px;margin:26px 0 6px}
