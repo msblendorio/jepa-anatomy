@@ -7,7 +7,7 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 const num = (x, d = 1) => x == null ? '–' : Number(x).toLocaleString(tx('it-IT', 'en-US'), { minimumFractionDigits: d, maximumFractionDigits: d });
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const LABEL = { 'agent x': tx('agente, orizzontale', 'agent, horizontal'), 'agent y': tx('agente, verticale', 'agent, vertical'), 'block x': tx('blocco, orizzontale', 'block, horizontal'), 'block y': tx('blocco, verticale', 'block, vertical'), 'distractor x': tx('disturbo, orizzontale', 'distractor, horizontal'), 'distractor y': tx('disturbo, verticale', 'distractor, vertical') };
-const NAMES = { pusht: tx('Push-T: spingere un blocco', 'Push-T: push a block'), tworooms: tx('TwoRoom: passare da una porta', 'TwoRoom: go through a door'), fourroom: tx('FourRoom: quattro stanze, tre livelli', 'FourRoom: four rooms, three levels') };
+const NAMES = { pusht: tx('Push-T: spingere un blocco', 'Push-T: push a block'), tworooms: tx('TwoRoom: passare da una porta', 'TwoRoom: go through a door'), fourroom: tx('FourRoom: quattro stanze, tre livelli', 'FourRoom: four rooms, three levels'), djepa: tx('Push-T: scegliere la mossa (D-JEPA)', 'Push-T: choose the move (D-JEPA)'), text: tx('Testo: generare e confrontare (LLM-JEPA)', 'Text: generate and compare (LLM-JEPA)') };
 
 const S = { tab: 'architecture', edit: 'start', step: 0, moves: [], layer: 11, head: 0, seed: 0, squeeze: 0, push: 50, way: 90, before: false, event: 'teleport', at: 2, what: 'agent', luck: 42, color: null, node: 'predictor',
   plan: { rounds: 30, samples: 300, horizon: 5, attempts: 2 } };
@@ -37,7 +37,7 @@ const image = src => new Promise(ok => { const i = new Image(); i.onload = () =>
 
 // ---- the scene ----
 
-const pusht = () => S.world.name === 'pusht', fourroom = () => S.world.name === 'fourroom';
+const djepa = () => S.world.name === 'djepa', text = () => S.world.name === 'text', pusht = () => S.world.name === 'pusht' || djepa(), fourroom = () => S.world.name === 'fourroom';
 const names = () => Object.entries(LABEL).filter(([k]) => k.startsWith('agent') || pusht() && k.startsWith('block') || fourroom() && k.startsWith('distractor')).map(e => e[1]);
 const TEE = [[-60, 0], [60, 0], [60, 30], [15, 30], [15, 120], [-15, 120], [-15, 30], [-60, 30]];
 const turned = (s, [x, y]) => [s[2] + x * Math.cos(s[4]) - y * Math.sin(s[4]), s[3] + x * Math.sin(s[4]) + y * Math.cos(s[4])];
@@ -144,7 +144,7 @@ $('#controls').addEventListener('click', e => {
 $('#edit').onclick = e => { const b = e.target.closest('button'); if (b) { S.edit = b.dataset.e; drawStage(); } };
 function example() {
   S.start = [...S.world.start]; S.goal = [...S.world.goal]; S.step = 0; S.edit = 'start';
-  S.moves = fourroom() ? [[112, 56], [112, 56], [112, 56], [130, 56], [165, 60], [165, 60], [168, 90], [168, 90]] : pusht() ? [[190, 240], [260, 250], [330, 260], [330, 330]] : [[100, 60], [125, 49], [150, 60], [165, 100]];
+  S.moves = djepa() ? [[190, 240], [215, 250], [260, 250], [300, 255], [330, 260], [350, 290], [340, 330]] : fourroom() ? [[112, 56], [112, 56], [112, 56], [130, 56], [165, 60], [165, 60], [168, 90], [168, 90]] : pusht() ? [[190, 240], [260, 250], [330, 260], [330, 330]] : [[100, 60], [125, 49], [150, 60], [165, 100]];
 }
 
 // ---- pieces shared by the tabs ----
@@ -190,6 +190,10 @@ function heat(cv, scale, d, note) {
   cv.onpointermove = e => { const r = cv.getBoundingClientRect(), x = d.grid[Math.floor((e.clientY - r.top) / r.height * d.n) * d.n + Math.floor((e.clientX - r.left) / r.width * d.n)]; x == null ? hideTip() : tip(e, `${tx('energia', 'energy')} <b class="mono">${num(x, 0)}</b>`); };
   cv.onpointerleave = hideTip;
 }
+const VERDICT = (A, less) => { // A: a value per repetition for each twin. What do three repetitions allow us to say?
+  const gaps = A.jepa.map((x, i) => (x - A.standard[i]) * (less ? -1 : 1));
+  return gaps.every(x => x > 0) ? tx('LLM-JEPA fa meglio in tutte le ripetizioni', 'LLM-JEPA does better in every repetition') : gaps.every(x => x < 0) ? tx('LLM-JEPA fa peggio in tutte le ripetizioni', 'LLM-JEPA does worse in every repetition') : tx('le ripetizioni non sono d\'accordo: nessuna differenza sicura', 'the repetitions disagree: no reliable difference');
+};
 const needMoves = () => S.moves.length ? '' : `<div class="warning">${tx('Aggiungi almeno una mossa: clicca sulla scena a destra.', 'Add at least one move: click on the scene on the right.')}</div>`;
 
 // ---- tabs ----
@@ -197,7 +201,12 @@ const needMoves = () => S.moves.length ? '' : `<div class="warning">${tx('Aggiun
 const TABS = {
   architecture: tx('Architettura', 'Architecture'), encoder: tx('Dall\'immagine ai numeri', 'From picture to numbers'), action: tx('L\'azione', 'The action'), prediction: tx('La predizione', 'The prediction'),
   latent: tx('Spazio latente', 'Latent space'), surprise: tx('Sorpresa', 'Surprise'), whatif: tx('E se…?', 'What if…?'), energy: tx('Energia', 'Energy'), plan: tx('Pianificazione', 'Planning'), hierarchy: tx('Gerarchia', 'Hierarchy'), build: tx('Costruisci', 'Build'),
+  decide: tx('Una decisione', 'One decision'), contest: tx('Molte scene', 'Many scenes'), twins: tx('Due gemelli', 'Two twins'), write: tx('Generare testo', 'Generating text'), alike: tx('Confrontare due testi', 'Comparing two texts'), views: tx('Dieci coppie', 'Ten pairs'),
 };
+const OWN = { djepa: ['decide', 'contest'], text: ['twins', 'write', 'alike', 'views'] }; // these worlds have tabs of their own
+const HOW = { jepa: tx('predizione [PRED]', '[PRED] prediction'), last: tx('ultimo token', 'last token'), mean: tx('media dei token', 'average of tokens') }; // three ways of reading a state from a sentence
+const wide = () => text() || ['build', 'contest'].includes(S.tab); // no scene on the right
+const WHO = { lewm: 'LeWorldModel', td: 'TD-JEPA', base: tx('media delle due', 'average of the two'), djepa: 'D-JEPA' }, TWIN = { original: tx('modello di partenza', 'starting model'), standard: tx('addestramento normale', 'standard training'), jepa: 'LLM-JEPA' };
 const DRAW = {
   async architecture(v, ok) {
     const a = await api('architecture', request()); if (!ok()) return;
@@ -485,6 +494,165 @@ const DRAW = {
       l.guess.forEach((g, j) => { path(c, k, [at[j], g], css('--dream'), [6, 4], 2, false); c.fillStyle = css('--dream'); c.beginPath(); c.arc(g[0] * k, g[1] * k, 5, 0, 7); c.fill(); }); }));
   },
 
+  async decide(v, ok) {
+    const head = `<h2>${tx('63 futuri, una scelta', '63 futures, one choice')}</h2>
+      <p>${tx('Prevedere bene non basta: bisogna scegliere. Due world model immaginano gli stessi 63 tentativi e li ordinano per distanza dall\'obiettivo. D-JEPA guarda i due ordini e tutti i futuri insieme, e li corregge con ciò che ha imparato da tentativi eseguiti davvero.', 'Predicting well is not enough: you have to choose. Two world models imagine the same 63 attempts and rank them by distance from the goal. D-JEPA looks at both rankings and at all the futures together, and corrects them with what it learned from attempts really carried out.')}</p>
+      <p class="note">${tx('Sulla scena, le prime 2 mosse sono il passato; le 5 dopo mostrano che l\'obiettivo si può raggiungere: è il punto in cui finiscono. I 63 tentativi sono variazioni di quelle 5 mosse e sequenze a caso, come nell\'articolo. L\'originale non è tra le scelte.', 'On the scene, the first 2 moves are the past; the next 5 show that the goal can be reached: it is where they end. The 63 attempts are variations on those 5 moves and random sequences, as in the paper. The original is not among the choices.')}</p>`;
+    if (S.moves.length < 3) { v.innerHTML = head + `<div class="warning">${tx('Servono almeno 3 mosse: clicca sulla scena a destra.', 'At least 3 moves are needed: click on the scene on the right.')}</div>`; return; }
+    v.innerHTML = head + `<p class="note">${tx('Immagino 63 futuri, poi li eseguo tutti…', 'Imagining 63 futures, then carrying them all out…')}</p>`;
+    const d = await api('decide', request({ seed: S.seed })); if (!ok()) return;
+    const good = d.tries.filter(t => t.ok).length, KIND = { shuffled: tx('mosse in altro ordine', 'moves in another order'), smooth_random: tx('a caso, morbida', 'random, smooth'), uniform_random: tx('a caso', 'random') }, kind = k => KIND[k] || tx('variazione ', 'variation ') + '±' + num(k.slice(6), 2);
+    v.innerHTML = `${head}<div class="row"><button id="again">${tx('Altri 63 tentativi', 'Another 63 attempts')}</button><span class="note">${tx(`${good} su 63 raggiungono l'obiettivo.`, `${good} out of 63 reach the goal.`)}</span></div>
+      <h3>${tx('Dove porta la scelta di ciascuno', 'Where each choice leads')}</h3>
+      <div class="picks">${Object.keys(WHO).map(k => `<figure><canvas class="sq-c" width="300" height="300" data-k="${k}" role="img" aria-label="${tx('Risultato di', 'Result of')} ${WHO[k]}"></canvas><b>${WHO[k]}</b><br>${d.tries[d.order[k][0]].ok ? tx('✓ raggiunto', '✓ reached') : tx('✗ non raggiunto', '✗ not reached')}</figure>`).join('')}</div>
+      <div class="legend">${legend([['--goal', tx('obiettivo', 'goal')]])}</div>
+      <p class="note">${tx('Raggiunto vuol dire, come per gli autori: pallina e blocco a meno di 20 unità in totale, angolo entro 20°.', 'Reached means, as for the authors: ball and block within 20 units overall, angle within 20°.')}</p>
+      <h3>${tx('Chi mette davanti i tentativi giusti?', 'Who puts the right attempts first?')}</h3>
+      <div class="cells">${Object.keys(WHO).map(k => `<span>${WHO[k]}</span><div>${d.order[k].map(i => `<i class="${d.tries[i].ok ? 'ok' : ''}" data-i="${i}"></i>`).join('')}</div>`).join('')}</div>
+      <p class="note">${tx('Una riga per ciascuno, dal tentativo preferito all\'ultimo. Alto e verde acqua: raggiunge l\'obiettivo. Basso e ruggine: no. Conta solo la prima casella: è l\'unica che verrebbe eseguita.', 'One row each, from the favorite attempt to the last. Tall and teal: it reaches the goal. Short and rust: it does not. Only the first cell counts: it is the only one that would be carried out.')}</p>
+      <div class="two"><div><h3>${tx('Dove finisce il blocco nei 63 tentativi', 'Where the block ends up in the 63 attempts')}</h3><canvas class="sq-c" id="ends" width="560" height="560" role="img" aria-label="${tx('Arrivi del blocco', 'Where the block ends up')}"></canvas><div class="legend">${legend([['--real', tx('raggiunto', 'reached')], ['--err', tx('non raggiunto', 'not reached')], ['--goal', tx('obiettivo', 'goal')]])}</div></div>
+      <div><h3>${tx('Il problema che D-JEPA affronta', 'The problem D-JEPA tackles')}</h3>
+      ${table([tx('ordine giusto?', 'right order?'), tx('tutti i 63', 'all 63'), tx('i 16 preferiti', 'the 16 favorites')], [['LeWorldModel', ...d.gaps.lewm.map(x => num(x, 2))], ['TD-JEPA', ...d.gaps.td.map(x => num(x, 2))]])}
+      <p class="note">${tx('Accordo tra distanza immaginata e distanza vera: 1 = stesso ordine, 0 = nessun legame. Di solito il modello separa bene i tentativi buoni da quelli pessimi, molto meno i migliori tra loro. Ma è lì che si decide.', 'Agreement between imagined and real distance: 1 = same order, 0 = no link. Usually the model tells good attempts from terrible ones, but much less the best from one another. Yet that is where the decision is made.')}</p>
+      <div class="say">${d.used ? tx('<b>Correzione usata.</b> Il preferito di D-JEPA si stacca abbastanza: vale il suo ordine.', '<b>Correction used.</b> D-JEPA\'s favorite stands out enough: its ranking counts.') : tx('<b>Correzione ignorata.</b> Il preferito di D-JEPA non si stacca abbastanza: vale la media delle due classifiche.', '<b>Correction ignored.</b> D-JEPA\'s favorite does not stand out enough: the average of the two rankings counts.')} ${tx(`Le correzioni vanno da ${num(Math.min(...d.correction), 2)} a ${num(Math.max(...d.correction), 2)}, su classifiche tra 0 e 1; non possono superare 0,2.`, `Corrections go from ${num(Math.min(...d.correction), 2)} to ${num(Math.max(...d.correction), 2)}, on rankings between 0 and 1; they cannot exceed 0.2.`)}</div></div></div>`;
+    $$('.picks canvas', v).forEach(cv => drawFrame(cv, d.frames[cv.dataset.k], (c, k) => outline(c, k, d.goal, css('--goal'), [])));
+    const ends = mark => drawFrame($('#ends'), d.frame, (c, k) => {
+      outline(c, k, d.goal, css('--goal'), []);
+      d.tries.forEach((t, i) => { c.fillStyle = css(t.ok ? '--real' : '--err'); c.strokeStyle = '#fff'; c.lineWidth = 1.5; c.beginPath(); c.arc(t.end[2] * k, t.end[3] * k, i === mark ? 11 : 5, 0, 7); c.fill(); c.stroke(); });
+      if (mark != null) outline(c, k, d.tries[mark].end, css(d.tries[mark].ok ? '--real' : '--err'));
+    });
+    ends();
+    $('.cells', v).onpointermove = e => { const i = e.target.dataset?.i; if (i == null) return hideTip(); tip(e, `<b>${d.tries[i].ok ? tx('raggiunge l\'obiettivo', 'reaches the goal') : tx('non lo raggiunge', 'does not reach it')}</b><br>${kind(d.tries[i].kind)}`); if (S.mark !== i) { S.mark = i; ends(+i); } };
+    $('.cells', v).onpointerleave = () => { hideTip(); S.mark = null; ends(); };
+    $('#again').onclick = () => { S.seed++; draw(); };
+  },
+
+  async contest(v) {
+    v.innerHTML = `<h2>${tx('Chi sceglie meglio, su molte scene?', 'Who chooses better, over many scenes?')}</h2>
+      <p>${tx('Una scena sola dice poco. Qui ogni scena è nuova: qualcuno spinge il blocco a caso, il punto d\'arrivo diventa l\'obiettivo, e ciascuno sceglie tra gli stessi 63 tentativi.', 'A single scene says little. Here every scene is new: someone pushes the block at random, where it ends up becomes the goal, and everyone chooses among the same 63 attempts.')}</p>
+      <div class="row"><label for="many">${tx('Scene:', 'Scenes:')}</label><select id="many">${[10, 20, 50, 100, 200].map(n => `<option ${n === 20 ? 'selected' : ''}>${n}</option>`).join('')}</select><button class="primary" id="go">${tx('Avvia', 'Start')}</button><button id="stop" disabled>Stop</button></div>
+      <div class="say" id="news" aria-live="polite">${tx('Servono alcuni secondi per scena.', 'It takes a few seconds per scene.')}</div><div id="score"></div>
+      <h3>${tx('La prova degli autori', 'The authors\' test')}</h3>
+      ${table(['', tx('riuscite su 256', 'successes out of 256')], [['LeWorldModel', 214], ['TD-JEPA', 197], [WHO.base, 224], ['D-JEPA', 223]])}
+      <p class="note">${tx('Ricalcolate con il modulo di quest\'app sui dati pubblicati: le 256 scelte di D-JEPA sono identiche a quelle registrate dagli autori. L\'articolo riporta 225 perché aggiunge un secondo adattamento, che qui non c\'è. Nota: in questa prova la semplice media delle due classifiche fa già quasi tutto il lavoro.', 'Computed again with this app\'s module on the published data: the 256 choices of D-JEPA are identical to those recorded by the authors. The paper reports 225 because it adds a second adaptation, which is not here. Note: in this test the plain average of the two rankings already does almost all the work.')}</p>
+      <p class="note">${tx('Le nostre scene sono diverse dalle loro, che vengono da dimostrazioni registrate: i risultati non sono confrontabili. Saltiamo le scene in cui tutti i tentativi riescono o nessuno riesce, perché non c\'è nulla da scegliere.', 'Our scenes differ from theirs, which come from recorded demonstrations: results are not comparable. We skip scenes where all attempts work or none does, because there is nothing to choose.')}</p>`;
+    $('#go').onclick = async () => {
+      const me = view, stop = S.stop = new AbortController(), all = [], total = +$('#many').value; $('#go').disabled = true; $('#stop').disabled = false; warn(); $('#score').innerHTML = '';
+      try {
+        for await (const e of lines('contest', { world: S.world.name, scenes: total, seed: S.luck++ }, stop.signal)) {
+          if (me !== view) return stop.abort();
+          all.push(e);
+          const n = all.length, share = { ...Object.fromEntries(Object.keys(WHO).map(k => [k, all.filter(x => x.ok[k]).length])), chance: all.reduce((t, x) => t + x.chance, 0) };
+          $('#news').textContent = tx(`${n} scene su ${total}.`, `${n} scenes out of ${total}.`);
+          $('#score').innerHTML = `<div class="bars" style="grid-template-columns:150px 1fr 90px">${Object.entries({ ...WHO, chance: tx('scelta a caso', 'random choice') }).map(([k, t]) => `<span>${t}</span><span><i style="--c:var(${k === 'chance' ? '--muted' : '--goal'});height:14px;width:${share[k] / n * 100}%"></i></span><span class="mono">${num(share[k], k === 'chance' ? 1 : 0)} · ${num(share[k] / n * 100, 0)}%</span>`).join('')}</div>
+            <p class="note">${tx(`D-JEPA ha usato la sua correzione in ${all.filter(x => x.used).length} scene. Con ${n} scene, differenze sotto i ${num(100 / Math.sqrt(n), 0)} punti possono essere fortuna.`, `D-JEPA used its correction in ${all.filter(x => x.used).length} scenes. With ${n} scenes, differences below ${num(100 / Math.sqrt(n), 0)} points can be luck.`)}</p>`;
+        }
+      } catch (e) { if (me === view) { warn(e); if (e.name === 'AbortError') $('#news').textContent = tx(`Interrotto dopo ${all.length} scene.`, `Stopped after ${all.length} scenes.`); } }
+      if (me === view) { $('#go').disabled = false; $('#stop').disabled = true; }
+    };
+    $('#stop').onclick = () => S.stop?.abort();
+  },
+
+  async twins(v, ok) {
+    v.innerHTML = `<p class="note">${tx('Carico il modello…', 'Loading the model…')}</p>`;
+    const d = await api('twins', {}); if (!ok()) return;
+    const mean = L => L.reduce((a, b) => a + b, 0) / L.length, pct = x => num(x * 100, 1) + '%', all = (k, f) => d.runs[k].map(f), o = d.models.original;
+    const row = (name, f, show, less) => [name, show(f(o)), show(mean(all('standard', f))), show(mean(all('jepa', f))), VERDICT({ standard: all('standard', f), jepa: all('jepa', f) }, less)];
+    v.innerHTML = `<h2>${tx('Stesso modello, due modi di imparare', 'Same model, two ways of learning')}</h2>
+      <p>${tx('LLM-JEPA non è un nuovo tipo di modello: è un modo di addestrare un modello linguistico. Per vederne l\'effetto servono due gemelli: stesso punto di partenza, stesse frasi nello stesso ordine. Cambia solo che cosa viene premiato.', 'LLM-JEPA is not a new kind of model: it is a way of training a language model. To see its effect you need two twins: same starting point, same sentences in the same order. Only what gets rewarded changes.')}</p>
+      ${table(['', TWIN.standard, TWIN.jepa], [
+        [tx('Premio per le parole', 'Reward for words'), tx('indovinare il token successivo', 'guessing the next token'), tx('indovinare il token successivo', 'guessing the next token')],
+        [tx('Premio per il significato', 'Reward for meaning'), tx('nessuno', 'none'), tx('dallo stato di una frase, predire lo stato dell\'altra', 'from the state of one sentence, predicting the state of the other')]])}
+      <p>${tx('Il compito: riscrivere una frase inglese con altre parole. Una frase e la sua parafrasi sono due viste della stessa cosa, come due foto dello stesso oggetto. Il predictor è il modello stesso: legge la frase, poi un token speciale, [PRED], che vuol dire "ora immagina l\'altra vista".', 'The task: saying an English sentence in other words. A sentence and its paraphrase are two views of the same thing, like two photos of one object. The predictor is the model itself: it reads the sentence, then a special token, [PRED], meaning "now imagine the other view".')}</p>
+      <h3>${tx('Che cosa è cambiato', 'What changed')}</h3>
+      ${table(['', TWIN.original, TWIN.standard, TWIN.jepa, tx('in tre ripetizioni', 'over three repetitions')], [
+        row(tx('Generare: perplessità', 'Generating: perplexity'), x => x.perplexity, x => num(x, 1), true),
+        ...Object.keys(HOW).map(h => row(tx('Riconoscere: ', 'Recognizing: ') + HOW[h], x => x[h].right, pct)),
+        ...Object.keys(HOW).map(h => row(tx('Accordo con le persone: ', 'Agreement with people: ') + HOW[h], x => x[h].people, x => num(x, 2)))])}
+      <p class="note">${tx(`<b>Perplessità</b>: tra quanti token il modello è in dubbio, in media, a ogni passo; meno è meglio. <b>Riconoscere</b>: quante volte due frasi sulla stessa foto risultano più vicine di due frasi prese a caso; 50% è tirare a indovinare. Su ${num(d.groups, 0)} coppie mai viste. <b>Accordo con le persone</b>: legame tra la somiglianza calcolata e quella assegnata da persone alle 1.379 coppie della prova pubblica STS-B; 1 è accordo perfetto, 0 nessuno. Con la predizione [PRED] il confronto non è alla pari: solo LLM-JEPA l'ha imparata.`, `<b>Perplexity</b>: how many tokens the model hesitates between, on average, at each step; lower is better. <b>Recognizing</b>: how often two sentences about the same photo come out closer than two sentences at random; 50% is guessing. On ${num(d.groups, 0)} pairs never seen. <b>Agreement with people</b>: link between the computed similarity and the one people gave to the 1,379 pairs of the public STS-B test; 1 is perfect agreement, 0 none. With the [PRED] prediction the comparison is uneven: only LLM-JEPA learned it.`)}</p>
+      <h3>${tx('Il rischio: somigliarsi tutti', 'The risk: everything alike')}</h3>
+      ${table([tx('somiglianza media, ', 'average similarity, ') + HOW.jepa, TWIN.original, TWIN.standard, TWIN.jepa], [[tx('stessa foto', 'same photo'), ...['original', 'standard', 'jepa'].map(k => num(d.models[k].jepa.same, 3))], [tx('foto diverse', 'different photos'), ...['original', 'standard', 'jepa'].map(k => num(d.models[k].jepa.other, 3))]])}
+      <div class="say">${tx('<b>Come leggerlo.</b> Il premio di LLM-JEPA chiede solo di avvicinare le coppie giuste: non dice di allontanare le altre. Se anche le frasi su foto diverse salgono verso 1, il modello sta scivolando verso il collasso. Conta la distanza che resta tra le due righe.', '<b>How to read it.</b> The LLM-JEPA reward only asks to bring the right pairs closer: it says nothing about pushing the others apart. If sentences about different photos also climb towards 1, the model is sliding towards collapse. What counts is the gap left between the two rows.')}</div>
+      <p class="note">${tx(`Gli autori (Huang, LeCun, Balestriero, 2025) non hanno pubblicato modelli già addestrati. Questi gemelli li abbiamo addestrati noi: il modello di partenza è SmolLM2-135M (${num(d.params, 0)} parametri), a cui ciascuno aggiunge ${num(d.extra, 0)} numeri imparati su 16.000 coppie di frasi, quasi tutte descrizioni di foto. Gli autori usano di solito modelli da 1 miliardo di parametri in su e cercano le impostazioni migliori; noi abbiamo usato λ = 1 e un solo [PRED]. Quindi questi numeri non misurano il loro metodo al suo meglio. Le altre schede usano la prima ripetizione.`, `The authors (Huang, LeCun, Balestriero, 2025) published no trained models. We trained these twins ourselves: the starting model is SmolLM2-135M (${num(d.params, 0)} parameters), to which each adds ${num(d.extra, 0)} numbers learned from 16,000 pairs of sentences, almost all descriptions of photos. The authors mostly use models of 1 billion parameters and up and search for the best settings; we used λ = 1 and a single [PRED]. So these numbers do not measure their method at its best. The other tabs use the first repetition.`)}</p>`;
+  },
+
+  async write(v, ok) {
+    const d = await api('twins', {}); if (!ok()) return;
+    S.sentence ??= d.examples[0][0]; S.start_ ??= 'Once upon a time, a little robot'; S.heat ??= 0;
+    const kinds = S.free ? ['original'] : ['standard', 'jepa'];
+    v.innerHTML = `<h2>${tx('Un token alla volta', 'One token at a time')}</h2>
+      <div class="row"><span class="seg" id="free"><button data-f="" aria-pressed="${!S.free}">${tx('con altre parole', 'in other words')}</button><button data-f="1" aria-pressed="${!!S.free}">${tx('testo libero', 'free text')}</button></span></div>
+      <p>${S.free ? tx('Il modello di partenza continua il testo che scrivi. È piccolo: scrive frasi semplici, si ripete e inventa. I gemelli qui non servono, perché hanno imparato solo a riscrivere.', 'The starting model carries on the text you write. It is small: it writes simple sentences, repeats itself and makes things up. The twins are of no use here, because they only learned to rephrase.') : tx('Scrivi una frase in inglese: i due gemelli la dicono con altre parole. Riescono meglio con descrizioni di scene, come quelle da cui hanno imparato.', 'Write an English sentence: the two twins say it in other words. They do best with descriptions of scenes, like the ones they learned from.')} ${tx('A ogni passo calcolano la probabilità di tutti i 49.152 token possibili e ne scelgono uno.', 'At each step they compute the probability of all 49,152 possible tokens and pick one.')}</p>
+      <label for="sentence" class="note">${S.free ? tx('Inizio del testo, in inglese', 'Start of the text') : tx('Frase, in inglese', 'Sentence')}</label><input type="text" id="sentence" lang="en" maxlength="300" value="${esc(S.free ? S.start_ : S.sentence)}">
+      <div class="row"><button class="primary" id="go">${tx('Genera', 'Generate')}</button><button id="stop" disabled>Stop</button>${S.free ? '' : `<button id="any">${tx('Un esempio a caso', 'A random example')}</button>`}</div>
+      <div class="knobs" style="max-width:380px"><label>${tx('Temperatura', 'Temperature')} <b>${num(S.heat / 10)}</b><input type="range" id="heat" min="0" max="20" value="${S.heat}"><small>${tx('0: sempre il token più probabile. Più alta: sceglie anche quelli improbabili, e ogni volta cambia.', '0: always the most likely token. Higher: it also picks unlikely ones, and changes every time.')}</small></label></div>
+      <div class="two">${kinds.map(k => `<div><h3>${TWIN[k]}</h3><div class="code" id="o-${k}"></div><p class="note" id="n-${k}" aria-live="polite"></p></div>`).join('')}</div>
+      <p class="note">${tx('Più un token è arancione, più il modello era indeciso: passaci sopra per vedere le alternative. Si ferma da solo quando ha finito, o a 40 token.', 'The more orange a token, the more undecided the model was: hover over it to see the alternatives. It stops on its own when it is done, or at 40 tokens.')}</p>`;
+    const box = $('#sentence'), keep = () => { S[S.free ? 'start_' : 'sentence'] = box.value; }, clear = () => kinds.forEach(k => { $('#o-' + k).innerHTML = $('#n-' + k).innerHTML = ''; });
+    const run = async () => {
+      S.stop?.abort();
+      const me = view, stop = S.stop = new AbortController(), sure = {}, free = !!S.free, mine = () => me === view && S.stop === stop; keep(); clear(); warn(); $('#stop').disabled = false;
+      try {
+        for await (const e of lines('write', { sentence: box.value, heat: S.heat, seed: S.luck++, free }, stop.signal)) {
+          if (!mine()) return stop.abort();
+          (sure[e.kind] ||= []).push(e.p);
+          if (!e.end) { const s = document.createElement('span'); s.textContent = e.token; s.style.setProperty('--doubt', 1 - e.p); s.onpointermove = p => tip(p, e.top.map(([t, q]) => `<div><span class="mono">${t == null ? tx('fine', 'end') : esc(t).replace(/ /g, '␣').replace(/\n/g, '↵')}</span><span class="mono">${num(q * 100, 1)}%</span></div>`).join('')); s.onpointerleave = hideTip; $('#o-' + e.kind).append(s); }
+          const L = sure[e.kind]; $('#n-' + e.kind).textContent = tx(`Probabilità media dei token scelti: ${num(L.reduce((a, b) => a + b, 0) / L.length * 100, 0)}%.`, `Average probability of the tokens picked: ${num(L.reduce((a, b) => a + b, 0) / L.length * 100, 0)}%.`);
+        }
+      } catch (e) { if (mine()) warn(e); }
+      if (mine()) $('#stop').disabled = true;
+    };
+    $('#free').onclick = e => { const b = e.target.closest('button'); if (b) { keep(); S.free = !!b.dataset.f; draw(); } };
+    $('#go').onclick = run; $('#stop').onclick = () => S.stop?.abort(); if ($('#any')) $('#any').onclick = () => { box.value = d.examples[Math.floor(Math.random() * d.examples.length)][0]; run(); };
+    box.onkeydown = e => { if (e.key === 'Enter') run(); }; box.oninput = () => { keep(); clear(); };
+    $('#heat').oninput = e => { S.heat = +e.target.value; $('b', e.target.parentNode).textContent = num(S.heat / 10); };
+    run();
+  },
+
+  async alike(v, ok) {
+    const TRY = [[tx('altre parole', 'other words'), 'A man is riding a horse on the beach.', 'Someone on horseback goes along the seaside.'], [tx('scena diversa', 'different scene'), 'A man is riding a horse on the beach.', 'A cat sleeps on a red sofa.'],
+      [tx('stesse parole, senso diverso', 'same words, different meaning'), 'The dog is chasing the man.', 'The man is chasing the dog.'], [tx('negazione', 'negation'), 'The child is eating an apple.', 'The child is not eating an apple.']];
+    S.a ??= TRY[0][1]; S.b ??= TRY[0][2]; S.how ??= 'jepa';
+    v.innerHTML = `<h2>${tx('Quanto si somigliano due testi?', 'How alike are two texts?')}</h2>
+      <p>${tx('Un modello linguistico può fare anche da modello di embedding: si prende il suo stato dopo aver letto un testo, 576 numeri, e lo si confronta con quello di un altro testo.', 'A language model can also work as an embedding model: take its state after reading a text, 576 numbers, and compare it with that of another text.')}</p>
+      <label for="ta" class="note">${tx('Primo testo, in inglese', 'First text')}</label><input type="text" class="line" id="ta" lang="en" maxlength="300" value="${esc(S.a)}"><label for="tb" class="note">${tx('Secondo testo, in inglese', 'Second text')}</label><input type="text" class="line" id="tb" lang="en" maxlength="300" value="${esc(S.b)}">
+      <div class="row"><button class="primary" id="go">${tx('Confronta', 'Compare')}</button><span class="note">${tx('Prova:', 'Try:')}</span>${TRY.map((t, i) => `<button data-t="${i}">${t[0]}</button>`).join('')}</div>
+      <h3>${tx('Come si legge lo stato', 'How the state is read')}</h3><span class="seg wrap" id="how">${Object.entries(HOW).map(([k, t]) => `<button data-h="${k}">${t}</button>`).join('')}</span>
+      <div id="out" aria-live="polite"></div>
+      <div class="say">${tx('<b>Come leggerlo.</b> Il numero da solo inganna: per alcuni modelli 0,95 è tanto, per altri è il minimo. Per questo la barra lo colloca tra due riferimenti misurati su frasi nuove: la somiglianza media di frasi su foto diverse e quella di frasi sulla stessa foto.', '<b>How to read it.</b> The number alone misleads: for some models 0.95 is a lot, for others it is the minimum. So the bar places it between two references measured on new sentences: the average similarity of sentences about different photos and that of sentences about the same photo.')}</div>
+      <p class="note">${tx('Nessuno di questi modelli è nato per confrontare testi. Quelli fatti apposta imparano anche ad allontanare i testi diversi; LLM-JEPA avvicina soltanto. Con "predizione [PRED]" ogni testo predice lo stato dell\'altro, nei due sensi: è ciò che LLM-JEPA ha imparato a fare. Gli altri due modelli non hanno mai visto [PRED], quindi con quella lettura partono svantaggiati.', 'None of these models was made to compare texts. Those built for it also learn to push different texts apart; LLM-JEPA only pulls together. With "[PRED] prediction" each text predicts the state of the other, both ways: it is what LLM-JEPA learned to do. The other two models never saw [PRED], so with that reading they start at a disadvantage.')}</p>`;
+    let d = null;
+    const show = () => {
+      $$('#how button').forEach(b => b.setAttribute('aria-pressed', b.dataset.h === S.how)); if (!d) return;
+      $('#out').innerHTML = Object.keys(TWIN).map(k => { const x = d[k][S.how], at = t => Math.min(98, Math.max(2, 25 + 50 * (t - x.other) / (x.same - x.other || 1)));
+        return `<div class="gauge"><b>${TWIN[k]}</b><div><i style="left:25%"></i><i style="left:75%"></i><em style="left:${at(x.near)}%"></em><span style="left:25%">${tx('foto diverse', 'different photos')} ${num(x.other, 3)}</span><span style="left:75%">${tx('stessa foto', 'same photo')} ${num(x.same, 3)}</span></div><b class="mono">${num(x.near, 3)}</b></div>`; }).join('');
+    };
+    const run = async () => { S.a = $('#ta').value; S.b = $('#tb').value; try { const x = await api('alike', { a: S.a, b: S.b }); if (!ok()) return; warn(); d = x; show(); } catch (e) { if (ok()) warn(e); } };
+    $('#how').onclick = e => { const b = e.target.closest('button'); if (b) { S.how = b.dataset.h; show(); } };
+    $('#go').onclick = run; $$('.line', v).forEach(i => { i.onkeydown = e => { if (e.key === 'Enter') run(); }; i.oninput = () => { d = null; $('#out').innerHTML = ''; }; });
+    $$('[data-t]', v).forEach(b => { b.onclick = () => { [, $('#ta').value, $('#tb').value] = TRY[b.dataset.t]; run(); }; });
+    show(); await run();
+  },
+
+  async views(v, ok) {
+    S.how ??= 'jepa';
+    v.innerHTML = `<p class="note">${tx('Leggo venti frasi con tre modelli…', 'Reading twenty sentences with three models…')}</p>`;
+    const d = await api('views', { seed: S.seed, how: S.how }); if (!ok()) return;
+    const n = d.pairs.length, low = rgb(css('--surface')), high = rgb(css('--dream'));
+    v.innerHTML = `<h2>${tx('Chi trova la frase gemella?', 'Who finds the matching sentence?')}</h2>
+      <p>${tx('Dieci foto, ognuna descritta da due persone. Ogni riga è la prima descrizione, ogni colonna la seconda. Il colore dice quanto si somigliano per il modello; la diagonale sono le coppie giuste.', 'Ten photos, each described by two people. Each row is the first description, each column the second. The color says how alike they are for the model; the diagonal holds the right pairs.')}</p>
+      <div class="row"><span class="seg wrap" id="how">${Object.entries(HOW).map(([k, t]) => `<button data-h="${k}" aria-pressed="${S.how === k}">${t}</button>`).join('')}</span><button id="again">${tx('Altre dieci coppie', 'Another ten pairs')}</button></div>
+      <div class="three">${Object.keys(TWIN).map(k => { const M = d.near[k], all = M.flat(), lo = Math.min(...all), hi = Math.max(...all), hit = M.filter((r, i) => r.indexOf(Math.max(...r)) === i).length;
+        return `<figure><h3>${TWIN[k]}</h3><div class="near" style="grid-template-columns:repeat(${n},1fr)" data-k="${k}">${M.map((r, i) => r.map((x, j) => `<i data-i="${i}" data-j="${j}" class="${x === Math.max(...r) ? 'best' : ''}" style="background:rgb(${mix(low, high, (x - lo) / (hi - lo || 1))})"></i>`).join('')).join('')}</div>
+        <figcaption class="note">${tx(`Trovate: <b>${hit} su ${n}</b>. Colori da ${num(lo, 3)} a ${num(hi, 3)}.`, `Found: <b>${hit} out of ${n}</b>. Colors from ${num(lo, 3)} to ${num(hi, 3)}.`)}</figcaption></figure>`; }).join('')}</div>
+      <p class="note">${tx('Il bordo segna la frase più vicina di ogni riga. Ogni quadro ha la sua scala di colori: confronta i valori scritti sotto.', 'The outline marks the closest sentence in each row. Each grid has its own color scale: compare the values written below.')}</p>
+      <div class="say">${tx('<b>Che cosa osservare.</b> Una diagonale accesa vuol dire che il modello riconosce il significato anche con parole diverse. Le colonne tutte scure sono frasi "comode", vicine a tutto: un difetto comune degli stati grezzi di un modello linguistico.', '<b>What to look for.</b> A bright diagonal means the model recognizes meaning even in different words. Columns that are dark all the way are "easy" sentences, close to everything: a common flaw in the raw states of a language model.')}</div>
+      <h3>${tx('Le coppie', 'The pairs')}</h3><ol class="note">${d.pairs.map(p => `<li>${esc(p[0])}<br>${esc(p[1])}</li>`).join('')}</ol>`;
+    $$('.near', v).forEach(g => { g.onpointermove = e => { const { i, j } = e.target.dataset; if (i == null) return hideTip(); tip(e, `<b class="mono">${num(d.near[g.dataset.k][i][j], 3)}</b><br>${esc(d.pairs[i][0])}<br>${esc(d.pairs[j][1])}`); }; g.onpointerleave = hideTip; });
+    $('#how').onclick = e => { const b = e.target.closest('button'); if (b) { S.how = b.dataset.h; draw(); } };
+    $('#again').onclick = () => { S.seed++; draw(); };
+  },
+
   async build(v) {
     const w = S.world, L = S.layout ||= { doors: [...w.doors], blocks: [], middle: true, distractor: true }, tools = { move: tx('Sposta', 'Move'), wall: tx('Muro', 'Wall'), goal: tx('Obiettivo', 'Goal'), erase: tx('Togli', 'Remove') };
     S.tool ||= 'move'; S.goals ||= []; S.levels ||= 3;
@@ -608,9 +776,10 @@ const DRAW = {
 };
 
 function drawTabs() {
-  const button = k => `<button role="tab" data-s="${k}" aria-selected="${S.tab === k}">${TABS[k]}</button>`, all = Object.keys(TABS).filter(k => k === 'hierarchy' ? fourroom() : k === 'build' ? !pusht() : true);
-  if (!all.includes(S.tab)) S.tab = 'architecture';
-  $('#tabs').innerHTML = `<p class="gr">${tx('Il percorso', 'The path')}</p><div class="route">${all.slice(0, 4).map(button).join('')}</div><p class="gr">${tx('Studiarlo', 'Studying it')}</p>${all.slice(4).map(button).join('')}`;
+  const own = OWN[S.world.name], button = k => `<button role="tab" data-s="${k}" aria-selected="${S.tab === k}">${TABS[k]}</button>`;
+  const all = own || Object.keys(TABS).filter(k => k === 'hierarchy' ? fourroom() : k === 'build' ? !pusht() : !Object.values(OWN).flat().includes(k));
+  if (!all.includes(S.tab)) S.tab = all[0];
+  $('#tabs').innerHTML = own ? own.map(button).join('') : `<p class="gr">${tx('Il percorso', 'The path')}</p><div class="route">${all.slice(0, 4).map(button).join('')}</div><p class="gr">${tx('Studiarlo', 'Studying it')}</p>${all.slice(4).map(button).join('')}`;
 }
 async function draw() {
   const me = ++view, v = $('#view'); S.stop?.abort(); hideTip(); v.dataset.s = S.tab;
@@ -618,7 +787,8 @@ async function draw() {
   try { await DRAW[S.tab](v, () => me === view); if (me === view) warn(); } catch (e) { if (me === view) warn(e); }
 }
 $('#tabs').onclick = e => { const b = e.target.closest('button'); if (!b || !S.data) return; S.tab = b.dataset.s; drawTabs(); scrollTo(0, 0);
-  $('#stage').hidden = S.tab === 'build';
+  $('#stage').hidden = wide();
+  if (text()) return draw();
   if (S.dirty && S.tab !== 'build') { S.dirty = false; view++; S.stop?.abort(); $('#view').innerHTML = `<p class="note">${tx('Osservo lo spazio che hai costruito…', 'Looking at the space you built…')}</p>`; return refresh(); }
   drawStage(); draw(); };
 $('#tabs').onkeydown = e => { const d = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key]; if (!d) return; e.preventDefault(); const all = $$('#tabs button'), n = all[(all.indexOf(document.activeElement) + d + all.length) % all.length]; const k = n.dataset.s; n.click(); $(`#tabs [data-s=${k}]`).focus(); };
@@ -627,7 +797,7 @@ $('#tabs').onkeydown = e => { const d = { ArrowDown: 1, ArrowRight: 1, ArrowUp: 
 
 function getModel() { // the weights are not here yet
   $('#stage').hidden = true; S.data = null; view++;
-  $('#view').innerHTML = `<h2>${tx('Serve il modello', 'The model is needed')}</h2><p>${tx('I pesi di questo modello sono pubblici, con licenza MIT. L\'app li scarica una volta da Hugging Face; immagini e calcoli restano sul tuo computer.', 'The weights of this model are public, under the MIT license. The app downloads them once from Hugging Face; pictures and computations stay on your computer.')}</p>
+  $('#view').innerHTML = `<h2>${tx('Serve il modello', 'The model is needed')}</h2><p>${djepa() ? tx('I pesi di questo modello sono pubblici, ma gli autori non hanno ancora scelto una licenza: usali per studio.', 'The weights of this model are public, but the authors have not chosen a license yet: use them for study.') : tx(`I pesi di questo modello sono pubblici, con licenza ${text() ? 'Apache 2.0' : 'MIT'}.`, `The weights of this model are public, under the ${text() ? 'Apache 2.0' : 'MIT'} license.`)} ${tx('L\'app li scarica una volta da Hugging Face; dati e calcoli restano sul tuo computer.', 'The app downloads them once from Hugging Face; data and computations stay on your computer.')}</p>
     <div class="get"><b>${NAMES[S.world.name]}</b><p class="note">${S.world.repo} · ${num(S.world.mb, 0)} MB</p><button class="primary" id="get">${tx('Scarica', 'Download')}</button><progress max="1" value="0" hidden></progress></div>`;
   $('#get').onclick = async () => {
     const w = S.world, bar = $('progress'); $('#get').disabled = true; bar.hidden = false; warn();
@@ -636,10 +806,13 @@ function getModel() { // the weights are not here yet
 }
 function open() {
   localStorage.setItem('world', S.world.name); warn(); S.color = null; S.layout = null; S.goals = []; S.shut = {}; S.dirty = false;
-  $('#card').textContent = `${fourroom() ? 'H-JEPA' : 'LeWorldModel'} · ${num(S.world.params, fourroom() ? 1 : 0)} ${tx('milioni di parametri · stato di 192 numeri', 'million parameters · state of 192 numbers')}`;
+  $('#card').textContent = `${text() ? tx('SmolLM2 con LLM-JEPA', 'SmolLM2 with LLM-JEPA') : djepa() ? 'D-JEPA' : fourroom() ? 'H-JEPA' : 'LeWorldModel'} · ${num(S.world.params, S.world.params % 1 ? 1 : 0)} ${tx(`milioni di parametri · stato di ${text() ? 576 : 192} numeri`, `million parameters · state of ${text() ? 576 : 192} numbers`)}`;
+  $$('.stat').forEach(x => { x.hidden = text(); });
   $('#r-enc').textContent = $('#r-pred').textContent = '–'; ticket++; S.stop?.abort();
   drawTabs(); if (!S.world.ready) return getModel();
-  S.data = null; view++; $('#view').innerHTML = `<p class="note">${tx('Carico il modello…', 'Loading the model…')}</p>`; $('#stage').hidden = S.tab === 'build'; example(); refresh();
+  S.data = null; view++; $('#view').innerHTML = `<p class="note">${tx('Carico il modello…', 'Loading the model…')}</p>`; $('#stage').hidden = wide();
+  if (text()) { S.data = {}; return draw(); }
+  example(); refresh();
 }
 (async () => {
   document.documentElement.lang = LANG;

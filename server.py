@@ -10,17 +10,19 @@ import threading
 import time
 import webbrowser
 from contextvars import ContextVar
-from functools import cached_property
+from functools import cached_property, lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import numpy as np
 
 from engine import weights
+from engine.djepa import AHEAD, DJEPA, PAST, propose, tail
 from engine.hjepa import BUDGET, HJEPA, REPLAN, horizons, open_model, plan as plan_levels, schedule
 from engine.lewm import cem, distance, epps_pulley, sigreg
 from engine.readout import Readout
-from engine.worlds import BLOCK, WORLDS, denormalize, normalize, pygame
+from engine.text import END, HERE, Text, near
+from engine.worlds import BLOCK, WORLDS, PushT, denormalize, normalize, pygame
 
 PORT = int(os.environ.get("PORT", 8430))
 WEB = Path(__file__).parent / "web"
@@ -28,6 +30,7 @@ MAX_MOVES = 12
 BATCH = 128  # the batch size used in training
 LAMBDA = {"fourroom": 0.18}  # weight of SIGReg in the published training configurations; 0.09 in LeWM
 LANG = ContextVar("lang", default="it")
+SCENES = {**WORLDS, "djepa": PushT}  # D-JEPA lives in Push-T too
 
 
 def tx(it, en):
@@ -46,7 +49,7 @@ def rounded(a, d=4):
 
 class Lab:
     """A world with its trained model. A space built on the page is another Lab, with the same model."""
-    loaded, lock = {}, threading.RLock()
+    loaded, lock, chooser = {}, threading.RLock(), None
 
     def __init__(self, world, model, readout):
         self.world, self.model, self.readout, self.rooms = world, model, readout, {}
@@ -54,13 +57,16 @@ class Lab:
     @classmethod
     def of(cls, r):
         name = r.get("world")
-        if name not in WORLDS:
+        if name not in SCENES:
             raise ValueError(tx("Mondo sconosciuto", "Unknown world"))
         with cls.lock:
             if name not in cls.loaded:
-                if not os.path.exists(weights.path(name)):
+                if not weights.ready(name):
                     raise ValueError(tx("Modello non ancora scaricato", "Model not downloaded yet"))
-                cls.loaded[name] = cls(WORLDS[name], open_model(weights.read(weights.path(name))), Readout.load(WORLDS[name]))
+                w = weights.read(weights.path(name))
+                chooser = DJEPA(w) if name == "djepa" else None
+                cls.loaded[name] = cls(SCENES[name], chooser.lewm if chooser else open_model(w), Readout.load(SCENES[name]))
+                cls.loaded[name].chooser = chooser
             lab = cls.loaded[name]
             plan = layout(lab.world, r.get("layout"))
             if not plan:
@@ -485,10 +491,146 @@ def architecture(r):
                                                    "predictor": count("predictor.", "pred_proj."), "total": int(m.n_params)}}
 
 
+def chooser(r):
+    lab = Lab.of(r)
+    if not lab.chooser:
+        raise ValueError(tx("Disponibile solo con D-JEPA", "Available only with D-JEPA"))
+    return lab
+
+
+def compare(m, before, past, reference, goal, frames, rng):
+    """The authors' protocol: 63 candidates, everyone picks one, then all 63 are really carried out from the same scene."""
+    picture = PushT(goal).frame()
+    plans, kinds = propose(m, frames, past, reference, picture, rng)
+    d, ends = m.decide(frames, past, plans, picture), []
+    for p in plans:
+        e = PushT(before)
+        for a in p:
+            e.step(a)
+        ends.append(e)
+    return kinds, d, ends, [bool(PushT.reached(e.state(), goal)) for e in ends], picture
+
+
+def decide(r):
+    """One decision, seen up close. The first two moves are the past, the next five show that the goal can be reached."""
+    lab = chooser(r)
+    state, points = scene(lab, r)
+    if len(points) <= PAST:
+        raise ValueError(tx(f"Servono almeno {PAST + 1} mosse: le prime {PAST} sono il passato.", f"At least {PAST + 1} moves are needed: the first {PAST} are the past."))
+    states, frames, moves = simulate(lab, state, points[:PAST + AHEAD])
+    reference = np.zeros((AHEAD, BLOCK, 2), np.float32)  # fewer moves: it waits
+    reference[:len(moves) - PAST] = moves[PAST:]
+    e = lab.world(states[PAST])
+    for a in reference.reshape(-1, 2):
+        e.step(a)
+    goal, m = e.state(), lab.chooser
+    kinds, d, ends, ok, picture = compare(m, states[PAST], moves[:PAST], reference.reshape(-1, 2), goal, frames[:PAST + 1], np.random.default_rng(integer(r, "seed", 0, 0, 10 ** 6)))
+    seen = np.array([x.frame() for x in ends])
+    gaps = {}
+    for name, model, cost in (("lewm", m.lewm, d["costs"][0]), ("td", m.td, d["costs"][1])):
+        truth = ((model.encode(seen) - model.encode(picture[None])) ** 2).mean(-1)
+        gaps[name] = [tail(cost, truth, n) for n in (63, 16)]
+    scores = {"lewm": d["ranks"][0], "td": d["ranks"][1], "base": d["mix"], "djepa": d["score"]}
+    return {"frame": png(frames[PAST]), "at": rounded(states[PAST]), "goal": rounded(goal), "goal_frame": png(picture), "used": d["used"], "correction": rounded(d["correction"]),
+            "tries": [{"kind": k, "ok": o, "end": rounded(x.state(), 1)} for k, o, x in zip(kinds, ok, ends)],
+            "order": {k: np.argsort(v, kind="stable").tolist() for k, v in scores.items()}, "frames": {k: png(seen[d[k]]) for k in scores}, "gaps": gaps}
+
+
+def contest(r):
+    """Many random scenes: who picks an action that works more often?"""
+    m, scenes, rng = chooser(r).chooser, integer(r, "scenes", 20, 1, 200), np.random.default_rng(integer(r, "seed", 0, 0, 10 ** 6))
+    while scenes:
+        e, frames, acts = PushT(PushT.random(rng)), [], []  # someone pushes the block around for a while: what they obtained is the goal
+        for t in range(PAST + AHEAD):
+            if t <= PAST:
+                frames.append(e.frame())
+            if t == PAST:
+                before = e.state()
+            p = np.array(e.state()[2:4]) + rng.normal(0, 45, 2)
+            for _ in range(BLOCK):
+                acts.append(e.towards(*p))
+                e.step(acts[-1])
+        if math.dist(e.state()[2:4], before[2:4]) < 25:
+            continue
+        acts = np.array(acts, np.float32)
+        kinds, d, ends, ok, _ = compare(m, before, acts[:PAST * BLOCK].reshape(PAST, BLOCK, 2), acts[PAST * BLOCK:], e.state(), np.array(frames), rng)
+        if any(ok) and not all(ok):  # otherwise there is nothing to choose
+            scenes -= 1
+            yield {"ok": {k: ok[d[k]] for k in ("lewm", "td", "base", "djepa")}, "chance": float(np.mean(ok)), "used": d["used"]}
+
+
+def language():
+    with Lab.lock:
+        if "text" not in Lab.loaded:
+            if not weights.ready("text"):
+                raise ValueError(tx("Modello non ancora scaricato", "Model not downloaded yet"))
+            if not os.path.exists(os.path.join(HERE, "text_results.json")):
+                raise ValueError(tx("I due gemelli non sono ancora addestrati: avvia train/run.sh dal terminale (usa la GPU per una o due ore).", "The two twins are not trained yet: start train/run.sh from the terminal (it uses the GPU for one to two hours)."))
+            Lab.loaded["text"] = Text.load(weights.path("text"), weights.path("text", weights.TOKENIZER[0]))
+        return Lab.loaded["text"]
+
+
+@lru_cache
+def measures():
+    with open(os.path.join(HERE, "text_results.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+KINDS = ("original", "standard", "jepa")
+
+
+def sentence(r, key):
+    x = r.get(key)
+    if not isinstance(x, str) or not 0 < len(x.strip()) <= 300:
+        raise ValueError(tx("Scrivi una frase, al massimo 300 caratteri.", "Write a sentence, at most 300 characters."))
+    return " ".join(x.split())
+
+
+def twins(r):
+    """How the two language models were trained and what was measured on sentences they had never seen."""
+    m = language()
+    return measures() | {"params": m.n_params, "extra": int(sum(v.size for k, v in m.twins["jepa"].items() if k != "scale"))}
+
+
+def write(r):
+    """One token at a time: the twins say a sentence in other words, or the original model carries on a text."""
+    m, heat, free = language(), integer(r, "heat", 0, 0, 20) / 10, r.get("free") is True
+    text = sentence(r, "sentence")
+    for kind in KINDS[:1] if free else KINDS[1:]:
+        rng, ids = np.random.default_rng(integer(r, "seed", 0, 0, 10 ** 6)), []
+        for t, p, top in m.write(text if free else text + "\n", kind, heat, rng):
+            ids.append(t)
+            yield {"kind": kind, "token": m.tok.decode([t]), "end": t == END, "p": p, "text": m.tok.decode(ids), "top": [[m.tok.decode([i]) if i != END else None, q] for i, q in top]}
+
+
+def alike(r):
+    """How close are two texts for each model, and how unusual is that closeness among sentences about different things?"""
+    m, a, b = language(), sentence(r, "a"), sentence(r, "b")
+    out = {}
+    for kind in KINDS:
+        x, y = m.embed(a, kind), m.embed(b, kind)
+        out[kind] = {how: {"near": near(x, y, how), **measures()["models"][kind][how]} for how in ("jepa", "last", "mean")}
+    return out
+
+
+def views(r):
+    """Ten pairs of sentences, all against all: do those with the same meaning end up closer?"""
+    m, rng, all_ = language(), np.random.default_rng(integer(r, "seed", 0, 0, 10 ** 6)), measures()["examples"]
+    how = r.get("how", "jepa")
+    if how not in ("jepa", "last", "mean"):
+        raise ValueError(tx("Dati non validi: ", "Invalid data: ") + "how")
+    pick, out = [all_[i] for i in rng.permutation(len(all_))[:10]], {}
+    for kind in KINDS:
+        a, b = ([m.embed(x[j], kind) for x in pick] for j in (0, 1))
+        out[kind] = [[round(near(x, y, how), 4) for y in b] for x in a]
+    return {"pairs": pick, "near": out}
+
+
 def worlds():
-    return {"worlds": [{"name": n, "ready": os.path.exists(weights.path(n)), "repo": weights.FILES[n][0], "mb": weights.FILES[n][3],
-                        "size": w.size, "start": w.start, "goal": w.goal, "params": 21.7 if n == "fourroom" else 18.0,
-                        "doors": list(getattr(w, "doors", [])), "half": getattr(w, "half", 0)} for n, w in WORLDS.items()], "max_moves": MAX_MOVES}
+    text = {"name": "text", "ready": weights.ready("text"), "repo": weights.FILES["text"][0], "mb": weights.FILES["text"][3], "params": 134.5}
+    return {"worlds": [{"name": n, "ready": weights.ready(n), "repo": weights.FILES[n][0], "mb": weights.FILES[n][3],
+                        "size": w.size, "start": w.start, "goal": w.goal, "params": {"fourroom": 21.7, "djepa": 36.4}.get(n, 18.0),
+                        "doors": list(getattr(w, "doors", [])), "half": getattr(w, "half", 0)} for n, w in SCENES.items()] + [text], "max_moves": MAX_MOVES}
 
 
 def download(r):
@@ -498,8 +640,8 @@ def download(r):
         yield {"done": done}
 
 
-ACTIONS = {f.__name__: f for f in (analyze, encoder, action, whatif, latent, surprise, energy, architecture, hierarchy, familiar)}
-STREAMS = {"plan": plan, "live": live, "download": download}
+ACTIONS = {f.__name__: f for f in (analyze, encoder, action, whatif, latent, surprise, energy, architecture, hierarchy, familiar, decide, twins, alike, views)}
+STREAMS = {"plan": plan, "live": live, "contest": contest, "write": write, "download": download}
 
 
 class Handler(BaseHTTPRequestHandler):

@@ -73,6 +73,10 @@ try:
     raise AssertionError("code accepted")
 except pickle.UnpicklingError:
     pass
+# D-JEPA: rankings, and the authors' 63 candidates
+from engine.djepa import FAMILIES, ranks, tail
+assert ranks(np.array([3., 1, 2, 1])).tolist() == [1, 0, 2 / 3, 1 / 3] and sum(FAMILIES.values()) == 255
+assert tail(np.arange(9.), np.arange(9.) ** 2, 5) > .999 and tail(np.arange(9.), -np.arange(9.), 9) < -.999
 print("OK engine")
 
 for name, w in server.WORLDS.items():
@@ -133,3 +137,50 @@ for name, w in server.WORLDS.items():
             continue
         raise AssertionError(bad)
     print("OK", name)
+
+if weights.ready("djepa"):
+    r = {"world": "djepa", "state": PushT.start, "moves": [[190, 240], [215, 250], [260, 250], [300, 255], [330, 260], [350, 290], [340, 330]]}
+    d = server.decide(r)
+    assert len(d["tries"]) == 63 and all(sorted(x) == list(range(63)) for x in d["order"].values()) and max(map(abs, d["correction"])) <= .2
+    good = [t["ok"] for t in d["tries"]]
+    assert 0 < sum(good) < 63 and np.mean([good[i] for i in d["order"]["td"][:16]]) > np.mean(good), "the favorites work more often than the average attempt"
+    m, rng = server.Lab.of(r).chooser, np.random.default_rng(0)
+    x = [rng.standard_normal(s).astype(np.float32) for s in ((63, 192), 192, (63, 192), 192, 63, 63)]
+    p = rng.permutation(63)
+    assert np.allclose(m.correct(*x)[p], m.correct(x[0][p], x[1], x[2][p], x[3], x[4][p], x[5][p]), atol=1e-5), "the order of the candidates does not matter"
+    assert len(list(server.contest({**r, "scenes": 2}))) == 2
+    for f, bad in ((server.decide, {"moves": r["moves"][:2]}), (server.decide, {"world": "pusht"}), (server.contest, {"scenes": 0})):
+        try:
+            list(f({**r, **bad}))
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+    print("OK djepa")
+else:
+    print("skipped, model not downloaded: djepa")
+
+if weights.ready("text") and os.path.exists(os.path.join(server.HERE, "text_results.json")):
+    m, x = server.language(), server.measures()["examples"]
+    for t in ("a  5 b", "it's 12 dogs, OK?\n", "perché\t~([a-z])&{3,}"):
+        assert m.tok.decode(m.tok.encode(t)) == t
+    ids, cache = m.tok.encode(x[0][0]), []
+    m.states(ids[:3], "jepa", cache)
+    assert np.allclose(m.states(ids[3:], "jepa", cache), m.states(ids, "jepa")[3:], atol=1e-2), "reading in two goes changes nothing"
+    for k, want in server.measures()["models"].items():  # the app finds again what was measured after training
+        pairs = [(m.embed(a, k), m.embed(b, k)) for a, b in x[:40]]
+        for how in ("jepa", "last", "mean"):
+            assert abs(np.mean([server.near(a, b, how) for a, b in pairs]) - want[how]["same"]) < .03, (k, how)
+    out = list(server.write({"sentence": x[0][0], "heat": 10, "seed": 1}))
+    assert {e["kind"] for e in out} == {"standard", "jepa"} and all(len(e["top"]) == 5 for e in out)
+    assert {e["kind"] for e in server.write({"sentence": "The sea is", "free": True})} == {"original"}
+    assert abs(server.alike({"a": x[0][0], "b": x[0][0]})["jepa"]["last"]["near"] - 1) < 1e-4
+    assert np.shape(server.views({"seed": 1})["near"]["jepa"]) == (10, 10)
+    for bad in ("", 3, "x" * 301):
+        try:
+            next(server.write({"sentence": bad}))
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+    print("OK text")
+else:
+    print("skipped, model not downloaded or twins not trained: text")

@@ -68,7 +68,7 @@ def upper(w, z, c):
     return z, a, predictor(w, z[None], lin("action_encoder.embed.2", F.silu(lin("action_encoder.embed.0", a)))[None], 8)
 
 
-for world in weights.FILES:
+for world in WORLDS:
     w = weights.read(weights.path(world))
     frames = np.array([WORLDS[world](WORLDS[world].random(rng)).frame() for _ in range(3)])
     actions = rng.standard_normal((1, 3, 10)).astype(np.float32)
@@ -88,6 +88,44 @@ for world in weights.FILES:
         gaps = [abs(a.numpy() - b).max() for a, b in zip(ref, ours)]
         print("  level", n, "largest difference: state, action, prediction", gaps)
         assert max(gaps) < 1e-4
+
+# D-JEPA's module, rebuilt with PyTorch's own layers
+from engine.djepa import DJEPA
+m = DJEPA(weights.read(weights.path("djepa")))
+w = {k: torch.tensor(v) for k, v in m.w.items()}
+sets = torch.nn.TransformerEncoder(torch.nn.TransformerEncoderLayer(64, 4, 128, 0, "gelu", batch_first=True, norm_first=True), 2, enable_nested_tensor=False).eval()
+sets.load_state_dict({k[12:]: v for k, v in w.items() if k.startswith("set_encoder.")}, strict=True)
+a, ga, b, gb, ra, rb = (rng.standard_normal(s).astype(np.float32) for s in ((63, 192), 192, (63, 192), 192, 63, 63))
+with torch.no_grad():
+    x = torch.cat([F.layer_norm(torch.tensor(a - ga), (192,)), F.layer_norm(torch.tensor(b - gb), (192,)), torch.tensor(ra)[:, None], torch.tensor(rb)[:, None]], 1)
+    x = F.linear(x, w["candidate_encoder.0.weight"], w["candidate_encoder.0.bias"])
+    x = sets(F.gelu(F.layer_norm(x, (64,), w["candidate_encoder.1.weight"], w["candidate_encoder.1.bias"]))[None])[0]
+    ref = .2 * torch.tanh(torch.tanh(x @ w["correction_down.weight"].T) @ w["correction_up.weight"].T)[:, 0].numpy()
+gap = abs(ref - m.correct(a, ga, b, gb, ra, rb)).max()
+print("djepa largest difference: correction", gap)
+assert gap < 1e-5
+
+# the language model, against the transformers library; the twins' corrections are added to its weights
+from transformers import LlamaConfig, LlamaForCausalLM
+from engine.text import Text
+from engine.text import HERE, Tokenizer, read
+files = weights.path("text"), weights.path("text", weights.TOKENIZER[0])
+trained = os.path.exists(os.path.join(HERE, "text_jepa.npz"))
+m = Text.load(*files) if trained else Text(read(files[0]), Tokenizer(files[1]))
+llama = LlamaForCausalLM(LlamaConfig(vocab_size=49152, hidden_size=576, intermediate_size=1536, num_hidden_layers=30, num_attention_heads=9, num_key_value_heads=3,
+                                     rms_norm_eps=1e-5, rope_theta=100000.0, tie_word_embeddings=True)).eval()
+ids = m.tok.encode("A man is riding a horse on the beach, 3 dogs behind him.\n")
+for twin in (None, *m.twins):
+    w = {k: torch.tensor(v) for k, v in m.w.items()}
+    for k, v in m.twins.get(twin, {}).items():
+        if k.endswith(".A"):
+            w[f"model.layers.{k[:-2]}.weight"] += torch.tensor(m.twins[twin][k[:-1] + "B"] @ v * m.twins[twin]["scale"])
+    assert not llama.load_state_dict(w, strict=False).unexpected_keys
+    with torch.no_grad():
+        ref = llama.model(torch.tensor([ids])).last_hidden_state[0].numpy()
+    gap = abs(ref - m.states(ids, twin)).max() / abs(ref).max()
+    print("text", twin or "original", "largest relative difference: state", gap)
+    assert gap < 1e-4
 
 # SIGReg: the original integrates with torch, same knots and weights
 x = rng.standard_normal((128, 7)).astype(np.float32) * 1.3

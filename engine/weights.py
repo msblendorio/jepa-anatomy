@@ -15,19 +15,34 @@ FILES = {  # world -> (Hugging Face repository, commit, file, MB, SHA-256)
                  "566f223624ea4bfb39dbfe6ae731198dd6ea73b7b8919fed6b1ecafca810f7dd"),
     "fourroom": ("jepa-world-models/h-jepa", "08fc8a21208671a87741f2960aeba9b5db4420e0", "fourroom/fourroom_hjepa_l3/seed42/fourroom_hjepa_l3_object.ckpt", 87.1,
                  "d40d9f06279c4840e92330923dee437e7742df86bffb985285abf78f2f315163"),
+    "djepa": ("Shuaijun/D-JEPA", "be170e07d9de744e20b54cb6512c9d54cec44939", "pusht-exact-realization-full/model.pt", 145.8,
+              "983be0921f3b1d393ce9c6b0e6acfda8272b546ec7009e93ec0a4466a91a1ba2"),
+    "text": ("HuggingFaceTB/SmolLM2-135M", "93efa2f097d58c2a74874c7e644dbc9b0cee75a2", "model.safetensors", 269.1,
+             "80521b40281d6ce74e35c9282c22539e75aa0ac8578892b2a59955ef78d55da1"),
 }
+TOKENIZER = ("tokenizer.json", "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c")  # the language model needs this too
 SHELLS = ("torch.nn.", "torch._C._nn", "transformers.", "models.", "numpy", "_codecs")
 DTYPES = {"FloatStorage": np.dtype("<f4"), "LongStorage": np.dtype("<i8")}
 
 
-def path(world):
-    return os.path.join(HOME, world, "weights.pt")
+def path(world, name="weights.pt"):
+    return os.path.join(HOME, world, name)
+
+
+def ready(world):
+    return os.path.exists(path(world)) and (world != "text" or os.path.exists(path(world, TOKENIZER[0])))
 
 
 def download(world):
-    """Yields the fraction downloaded; the file appears in its place only once complete and verified."""
+    """Yields the fraction downloaded; a file appears in its place only once complete and verified."""
     repo, commit, file, mb, sha = FILES[world]
-    target = path(world)
+    if world == "text":  # small: first, without counting it
+        for _ in _fetch(repo, commit, TOKENIZER[0], 2, TOKENIZER[1], path(world, TOKENIZER[0])):
+            pass
+    yield from _fetch(repo, commit, file, mb, sha, path(world))
+
+
+def _fetch(repo, commit, file, mb, sha, target):
     os.makedirs(os.path.dirname(target), exist_ok=True)
     part, h, done = f"{target}.{os.getpid()}.part", hashlib.sha256(), 0
     try:
